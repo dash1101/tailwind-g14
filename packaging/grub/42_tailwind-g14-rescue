@@ -1,0 +1,24 @@
+#!/bin/sh
+# Tailwind G14: boot entry "Switch GPU back to Hybrid". It boots the newest kernel with
+# tailwind.mux=hybrid; tailwind-g14-mux-rescue.service then puts the GPU MUX back on the
+# Radeon and reboots. The way out of Ultimate mode if the screen ever stays black (the
+# GRUB menu is drawn by the firmware, so it shows whichever GPU has the panel).
+# Installed by `tailwind-g14 setup nvidia`; removed by `--undo nvidia`.
+set -e
+. /usr/lib/grub/grub-mkconfig_lib 2>/dev/null || true
+kernel=$(ls /boot/vmlinuz-* 2>/dev/null | sort -V | tail -1)
+[ -n "$kernel" ] || exit 0
+version=${kernel#/boot/vmlinuz-}
+initrd=/boot/initrd.img-$version
+root_uuid=$(grub-probe --target=fs_uuid /)
+boot_uuid=$(grub-probe --target=fs_uuid /boot)
+# paths as GRUB sees them on the /boot filesystem
+if [ "$(stat -c %d /)" = "$(stat -c %d /boot)" ]; then prefix=/boot; else prefix=""; fi
+cat <<ENTRY
+menuentry 'Switch GPU back to Hybrid (Tailwind G14 rescue)' --class recovery {
+	search --no-floppy --fs-uuid --set=root $boot_uuid
+	linux $prefix/vmlinuz-$version root=UUID=$root_uuid ro quiet tailwind.mux=hybrid
+	initrd $prefix/initrd.img-$version
+}
+ENTRY
+[ -f "$initrd" ] || echo "# warning: $initrd not found" >&2

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check updates that affect Tailwind G14 (notices for the app)
+After=local-fs.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/tailwind-g14/update-check
+
+[Install]
+WantedBy=multi-user.target

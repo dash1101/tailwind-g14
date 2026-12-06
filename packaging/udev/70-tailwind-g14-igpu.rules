@@ -1,0 +1,5 @@
+# Tailwind G14: a stable name for the AMD Radeon iGPU's display node (card numbers can
+# swap between boots). Used by KWIN_DRM_DEVICES so the Wayland compositor can be kept off
+# the NVIDIA GPU in Eco/Integrated mode.
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x1002", ATTRS{class}=="0x030000", SYMLINK+="dri/tailwind-igpu"
+SUBSYSTEM=="drm", KERNEL=="card[0-9]*", ATTRS{vendor}=="0x1002", ATTRS{class}=="0x038000", SYMLINK+="dri/tailwind-igpu"

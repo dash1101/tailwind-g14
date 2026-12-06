@@ -1,0 +1,16 @@
+[Unit]
+Description=Re-probe NVIDIA dGPU so runtime D3 works (620.70.10 + Linux 7.3 workaround)
+After=systemd-udev-settle.service systemd-modules-load.service
+Wants=systemd-udev-settle.service
+Before=display-manager.service
+ConditionKernelCommandLine=!tailwind.norebind
+
+[Service]
+Type=oneshot
+# give udev time to load nvidia_drm before we start
+ExecStartPre=/bin/sh -c 'for i in $(seq 1 20); do [ -d /sys/module/nvidia_drm ] && exit 0; [ -d /sys/module/nvidia ] || exit 0; sleep 0.5; done'
+ExecStart=/usr/libexec/tailwind-g14/nvidia-reprobe
+TimeoutStartSec=45
+
+[Install]
+WantedBy=multi-user.target

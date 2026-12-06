@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Tailwind G14 tray
+Comment=Quick actions for power profile, GPU mode, refresh rate and keyboard light
+Exec=/usr/bin/tailwind-g14-tray
+Icon=battery-profile-balanced
+X-KDE-autostart-phase=2
+NoDisplay=true

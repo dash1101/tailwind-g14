@@ -1,0 +1,13 @@
+[Unit]
+Description=Switch the GPU MUX back to hybrid (rescue boot entry)
+ConditionKernelCommandLine=tailwind.mux=hybrid
+DefaultDependencies=no
+After=sysinit.target local-fs.target
+Before=display-manager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/tailwind-g14/mux-rescue
+
+[Install]
+WantedBy=multi-user.target

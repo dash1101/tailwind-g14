@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+UNITS="tailwind-g14d.service tailwind-g14-gpu-mode.service tailwind-g14-nvidia-reprobe.service tailwind-g14-mux-rescue.service tailwind-g14-update-check.service"
+if [ "$1" = remove ] || [ "$1" = purge ]; then
+    [ -d /run/systemd/system ] && systemctl daemon-reload >/dev/null 2>&1 || true
+fi
+if [ "$1" = purge ]; then
+    for u in $UNITS; do deb-systemd-helper purge "$u" >/dev/null || true; done
+    rm -rf /var/lib/tailwind-g14
+    echo "Note: changes made by 'tailwind-g14 setup' stay; undo them before removing with: sudo tailwind-g14 setup --undo STEP"
+fi
+exit 0

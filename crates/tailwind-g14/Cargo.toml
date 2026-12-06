@@ -1,0 +1,16 @@
+[package]
+name = "tailwind-g14"
+description = "Command-line control for the ASUS ROG Zephyrus G14 (tailwind-g14)"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tailwind-hw.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+tailwind-ipc.workspace = true
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt"] }

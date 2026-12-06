@@ -1,0 +1,46 @@
+#!/bin/bash
+# update-check: after every apt/dpkg run (and at boot), look for updates that affect
+# Tailwind G14 and write plain-language notices to /var/lib/tailwind-g14/notices, one per
+# line. tailwind-g14d shows them in the app; the tray notifies when a new one appears.
+set -u
+OUT=/var/lib/tailwind-g14/notices
+notices=()
+
+# 1. The KWin gestures plugin is built for one exact KWin version; KWin refuses it after
+#    an update (safe, but the 3-finger gestures stop) until it is rebuilt.
+PLUGIN=/usr/lib/x86_64-linux-gnu/qt6/plugins/kwin/plugins/tailwindg14gestures.so
+if [ -f "$PLUGIN" ]; then
+  built=$(strings -a "$PLUGIN" | grep -oE 'PluginFactoryInterface[0-9.]+' | head -1 | sed 's/PluginFactoryInterface//')
+  kwin=$(dpkg-query -W -f='${Version}' kwin-wayland 2>/dev/null | sed -E 's/^[0-9]+://; s/-[^-]*$//')
+  if [ -n "$built" ] && [ -n "$kwin" ] && [ "$built" != "$kwin" ]; then
+    notices+=("Plasma was updated (KWin $kwin), so the three-finger touchpad gestures are off until the tailwind-g14-kwin package is updated to match (it was built for KWin $built).")
+  fi
+fi
+
+# 2. NVIDIA fixed the runtime-D3 probe bug in 620.85.02: the reprobe workaround can go.
+nv=$(dpkg-query -W -f='${Version}' nvidia-driver 2>/dev/null || true)
+if [ -n "$nv" ] && dpkg --compare-versions "$nv" ge 620.85.02 && systemctl -q is-enabled tailwind-g14-nvidia-reprobe.service 2>/dev/null; then
+  notices+=("The NVIDIA driver ($nv) includes NVIDIA's own fix for the GPU power-down bug, so the tailwind-g14-nvidia-reprobe workaround is no longer needed: sudo systemctl disable tailwind-g14-nvidia-reprobe.")
+fi
+
+# 3. The newest kernel (the one that boots by default) needs the NVIDIA module built by DKMS.
+newest=$(ls /boot/vmlinuz-* 2>/dev/null | sed 's|/boot/vmlinuz-||' | sort -V | tail -1)
+if [ -n "$newest" ] && dpkg -s nvidia-driver >/dev/null 2>&1; then
+  if ! ls /lib/modules/"$newest"/updates/dkms/nvidia.ko* >/dev/null 2>&1; then
+    notices+=("The NVIDIA driver isn't built for the new kernel $newest. The screen still works (it runs on the Radeon), but the NVIDIA GPU will be missing after a restart. Fix: sudo dkms autoinstall -k $newest")
+  fi
+fi
+
+# 4. Updates waiting for a restart.
+if [ -f /run/reboot-required ]; then
+  notices+=("Updates were installed that take effect after a restart.")
+fi
+
+mkdir -p "$(dirname "$OUT")"
+tmp=$(mktemp "$OUT.XXXX")
+for n in "${notices[@]}"; do printf '%s\n' "$n"; done >"$tmp"
+chmod 644 "$tmp"
+mv -f "$tmp" "$OUT"
+# Show them in the apt output too
+for n in "${notices[@]}"; do echo "g14: $n"; done
+exit 0

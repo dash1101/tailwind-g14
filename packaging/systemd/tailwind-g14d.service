@@ -1,0 +1,28 @@
+[Unit]
+Description=Tailwind G14 daemon (power policy, GPU modes, sleep, face unlock)
+After=tailwind-g14-nvidia-reprobe.service upower.service polkit.service
+Wants=upower.service
+
+[Service]
+Type=dbus
+BusName=io.github.dash1101.TailwindG14.Daemon
+ExecStart=/usr/sbin/tailwind-g14d
+Restart=on-failure
+RestartSec=2
+StateDirectory=tailwind-g14
+# /var/lib/tailwind-g14: pending GPU change read by tailwind-g14-gpu-mode.service at shutdown
+# /run/udev: the Eco-mode udev rule and udevadm's control socket
+# /etc/pam.d and /etc/howdy: face unlock settings (polkit action io.github.dash1101.tailwind-g14.face, admin auth)
+ReadWritePaths=/var/lib/tailwind-g14 /run/udev /etc/pam.d /etc/howdy
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

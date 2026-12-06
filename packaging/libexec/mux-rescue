@@ -1,0 +1,15 @@
+#!/bin/bash
+# Boot entry "switch GPU back to Hybrid": put the MUX back on the Radeon and reboot.
+# A way out of Ultimate even when nothing shows on screen (the GRUB menu is drawn by the
+# firmware, so it is visible whichever GPU has the panel).
+A=/sys/class/firmware-attributes/asus-armoury/attributes
+echo "tailwind-g14-mux-rescue: mux=$(cat $A/gpu_mux_mode/current_value) dgpu_disable=$(cat $A/dgpu_disable/current_value)"
+[ "$(cat $A/dgpu_disable/current_value)" = 1 ] && echo 0 > $A/dgpu_disable/current_value
+[ "$(cat $A/gpu_mux_mode/current_value)" = 0 ] && echo 1 > $A/gpu_mux_mode/current_value
+rm -f /var/lib/tailwind-g14/gpu-mode-pending
+# make the daemon agree, so it doesn't queue Ultimate again
+f=/var/lib/tailwind-g14/settings.json
+[ -f $f ] && sed -i 's/"gpu_mode": *"ultimate"/"gpu_mode": "auto"/' $f
+echo "tailwind-g14-mux-rescue: hybrid set, rebooting"
+sync
+systemctl reboot

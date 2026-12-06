@@ -1,0 +1,16 @@
+[package]
+name = "tailwind-hw"
+description = "Hardware access layer for the ASUS ROG Zephyrus G14 (GA402X): sysfs/procfs reads and guarded writes"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde_json.workspace = true

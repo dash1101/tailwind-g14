@@ -1,0 +1,44 @@
+#!/bin/bash
+# Workaround: NVIDIA 620.70.10 on Linux 7.3 probes the GPU from a kthread during module init,
+# where /sys isn't reachable, so runtime D3 (RTD3) ends up "Not supported".
+# A probe triggered from userspace (unbind+bind) runs in our context and works.
+# Runs before the display manager. Remove once nvidia >= 620.85.02 is installed.
+# The NVIDIA display device (vendor 0x10de, PCI class 0x03xxxx), if it is on the bus.
+nvidia_gpu() {
+  for d in /sys/bus/pci/devices/*; do
+    [ "$(cat $d/vendor 2>/dev/null)" = 0x10de ] && case "$(cat $d/class 2>/dev/null)" in 0x03*) basename $d; return;; esac
+  done
+}
+GPU=$(nvidia_gpu)
+[ -n "$GPU" ] || { echo "tailwind-g14-nvidia-reprobe: no NVIDIA GPU on the bus, nothing to do"; exit 0; }
+DRV=/sys/bus/pci/drivers/nvidia
+P=/proc/driver/nvidia/gpus/$GPU/power
+log() { echo "tailwind-g14-nvidia-reprobe: $*"; }
+[ -e /sys/bus/pci/devices/$GPU ] || { log "dGPU not on the bus (Integrated mode), nothing to do"; exit 0; }
+[ "$(cat /sys/class/firmware-attributes/asus-armoury/attributes/gpu_mux_mode/current_value 2>/dev/null)" = 0 ] && { log "MUX: NVIDIA drives the panel (Ultimate), runtime D3 not wanted"; exit 0; }
+[ -e $DRV/$GPU ] || { log "dGPU not bound to nvidia, nothing to do"; exit 0; }
+grep -q 'Runtime D3 status: *Not supported' $P || { log "RTD3 already: $(grep 'Runtime D3' $P | tr -s ' ')"; exit 0; }
+
+# The boot splash may hold the NVIDIA DRM device open; have it let go of all displays
+# while we work (the animation pauses for a moment) and take them back afterwards.
+if command -v plymouth >/dev/null && plymouth --ping 2>/dev/null; then
+  plymouth deactivate; trap 'plymouth reactivate' EXIT
+fi
+
+# Unload only the modules on top of nvidia. rmmod (unlike modprobe -r) never removes
+# nvidia itself as an "unused dependency": reloading nvidia would probe from module init
+# again and bring the bug back.
+for m in nvidia_drm nvidia_modeset nvidia_uvm; do
+  for _ in 1 2 3 4 5 6; do grep -q "^$m " /proc/modules || break; rmmod $m 2>/dev/null && break; sleep 0.5; done
+done
+if grep -qE '^nvidia_(drm|modeset) ' /proc/modules; then
+  log "display modules busy, skipping"; modprobe nvidia_drm; exit 0
+fi
+[ -e $DRV ] || { log "nvidia unloaded unexpectedly, reloading"; modprobe nvidia; sleep 1; }
+if [ -e $DRV/$GPU ]; then
+  echo $GPU > $DRV/unbind; sleep 0.5
+fi
+echo $GPU > $DRV/bind
+modprobe nvidia_uvm; modprobe nvidia_modeset; modprobe nvidia_drm
+log "after re-probe: $(grep 'Runtime D3' $P | tr -s ' ')"
+grep -q 'Runtime D3 status: *Enabled' $P || exit 1

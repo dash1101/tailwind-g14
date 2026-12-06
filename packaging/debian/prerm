@@ -1,0 +1,8 @@
+#!/bin/sh
+set -e
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    # don't apply a queued GPU change while uninstalling
+    rm -f /var/lib/tailwind-g14/gpu-mode-pending
+    deb-systemd-invoke stop tailwind-g14d.service tailwind-g14-gpu-mode.service >/dev/null || true
+fi
+exit 0

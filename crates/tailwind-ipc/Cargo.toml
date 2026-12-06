@@ -1,0 +1,13 @@
+[package]
+name = "tailwind-ipc"
+description = "Types and names shared by tailwind-g14d and its clients (CLI, tray, GUI)"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tailwind-hw.workspace = true
+serde.workspace = true
+serde_json.workspace = true

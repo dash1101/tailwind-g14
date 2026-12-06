@@ -1,0 +1,39 @@
+#!/bin/bash
+# Runs at shutdown (after the display manager has stopped). Applies a pending gpu-mode change.
+A=/sys/class/firmware-attributes/asus-armoury/attributes
+PENDING=/var/lib/tailwind-g14/gpu-mode-pending
+[ -f $PENDING ] || exit 0
+mode=$(cat $PENDING); rm -f $PENDING
+# The NVIDIA display device (vendor 0x10de, PCI class 0x03xxxx), if it is on the bus.
+nvidia_gpu() {
+  for d in /sys/bus/pci/devices/*; do
+    [ "$(cat $d/vendor 2>/dev/null)" = 0x10de ] && case "$(cat $d/class 2>/dev/null)" in 0x03*) basename $d; return;; esac
+  done
+}
+log() { echo "tailwind-g14-gpu-apply: $*"; }
+# safety: never leave the panel without a GPU (mux=0 means the dGPU drives the panel)
+[ "$(cat $A/gpu_mux_mode/current_value)" = 0 ] && [ "$mode" = integrated ] && { log "mux=dGPU, refusing integrated"; exit 0; }
+if [ "$mode" = integrated ]; then
+  systemctl stop nvidia-powerd.service 2>/dev/null
+  for _ in 1 2 3 4 5 6 7; do modprobe -r nvidia_drm nvidia_modeset nvidia_uvm nvidia 2>/dev/null && break; sleep 0.5; done
+  if lsmod | grep -q '^nvidia '; then log "nvidia still loaded, leaving dGPU on"; exit 0; fi
+  gpu=$(nvidia_gpu)
+  # the GPU and its other functions (HDMI audio .1, ...), highest function first
+  for f in $(printf "%s\n" /sys/bus/pci/devices/"${gpu%.*}".* | sed "s|.*/||" | sort -r); do
+    d=/sys/bus/pci/devices/$f; [ -e $d ] || continue
+    [ -e $d/driver ] && echo $f > $d/driver/unbind
+    echo 1 > $d/remove
+  done
+  sleep 0.5; echo 1 > $A/dgpu_disable/current_value; log "dGPU disabled"
+elif [ "$mode" = ultimate ]; then
+  # The dGPU must be on before the MUX can route the panel to it.
+  [ "$(cat $A/dgpu_disable/current_value)" = 1 ] && { echo 0 > $A/dgpu_disable/current_value; log "dGPU enabled"; sleep 0.5; }
+  if [ "$(cat $A/dgpu_disable/current_value)" = 0 ]; then
+    echo 0 > $A/gpu_mux_mode/current_value; log "MUX -> NVIDIA (Ultimate) at next boot"
+  else
+    log "dGPU still disabled, not switching the MUX"
+  fi
+else
+  echo 0 > $A/dgpu_disable/current_value; log "dGPU enabled"
+  [ "$(cat $A/gpu_mux_mode/current_value)" = 0 ] && { echo 1 > $A/gpu_mux_mode/current_value; log "MUX -> hybrid at next boot"; }
+fi

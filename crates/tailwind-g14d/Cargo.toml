@@ -1,0 +1,21 @@
+[package]
+name = "tailwind-g14d"
+description = "tailwind-g14 system daemon: power policy and dGPU modes over D-Bus"
+version.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+tailwind-hw.workspace = true
+tailwind-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["rt", "macros", "time", "sync", "signal"] }
+futures-util = { version = "0.3", default-features = false }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile.workspace = true

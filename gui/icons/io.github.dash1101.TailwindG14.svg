@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2c3350"/>
+      <stop offset="1" stop-color="#141826"/>
+    </linearGradient>
+    <linearGradient id="arc" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#3daee9"/>
+      <stop offset="0.55" stop-color="#7b6cf0"/>
+      <stop offset="1" stop-color="#e9437f"/>
+    </linearGradient>
+    <linearGradient id="bolt" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff"/>
+      <stop offset="1" stop-color="#cfe9fb"/>
+    </linearGradient>
+    <linearGradient id="shine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <!-- tile -->
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#bg)"/>
+  <rect x="8" y="8" width="112" height="56" rx="26" fill="url(#shine)"/>
+  <rect x="8.5" y="8.5" width="111" height="111" rx="25.5" fill="none" stroke="#ffffff" stroke-opacity="0.08"/>
+  <!-- gauge: 270 degree track, open at the bottom -->
+  <path d="M 39.96 88.04 A 34 34 0 1 1 88.04 88.04" fill="none" stroke="#ffffff" stroke-opacity="0.12" stroke-width="9" stroke-linecap="round"/>
+  <path d="M 39.96 88.04 A 34 34 0 1 1 95.41 50.99" fill="none" stroke="url(#arc)" stroke-width="9" stroke-linecap="round"/>
+  <!-- needle tip marker -->
+  <circle cx="95.41" cy="50.99" r="3" fill="#ffffff"/>
+  <!-- bolt -->
+  <path d="M 69 36 L 50 67 L 62 67 L 57 92 L 78 58 L 66 58 Z" fill="url(#bolt)" stroke="#0f1320" stroke-opacity="0.35" stroke-width="1.5" stroke-linejoin="round"/>
+</svg>

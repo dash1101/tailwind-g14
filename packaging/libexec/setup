@@ -1,0 +1,338 @@
+#!/bin/bash
+# tailwind-g14 setup: one command to set an ASUS ROG Zephyrus G14 2023 (GA402X) up on
+# Debian-family Linux. Every step checks first, backs up what it changes, and can be
+# undone. Run through the CLI:  sudo tailwind-g14 setup [options] [steps]
+set -uo pipefail
+
+VERSION=0.1.0
+SHARE=/usr/share/tailwind-g14
+STATE=/var/lib/tailwind-g14
+BACKUP=$STATE/setup-backup
+LOG=/var/log/tailwind-g14-setup.log
+DAEMON=/usr/sbin/tailwind-g14d
+
+# Pinned downloads (checked by sha256 before use)
+HOWDY_URL=https://github.com/boltgolt/howdy/releases/download/v3.0.2/howdy_3.0.2_amd64.deb
+HOWDY_SHA=6c48fea3e231bb2a397169fe817a13295ac515e56e51a6df341cfdd4f1822d47
+IREM_URL=https://github.com/EmixamPP/linux-enable-ir-emitter/releases/download/7.0.0/linux-enable-ir-emitter-7.0.0-release-x86-64.tar.gz
+IREM_SHA=b5ea03b8a058b4d028d7c54dbd307b4bac2159a32cd2999da06cadc692907375
+RYZENADJ_REPO=https://github.com/FlyGoat/RyzenAdj.git
+RYZENADJ_TAG=v0.19.0
+RYZENADJ_COMMIT=ea71739b4a3e1a0a624dfd1c9c268a31cb2a4182
+
+ALL_STEPS="nvidia power kde hibernate display ryzenadj face"
+
+usage() {
+  cat <<EOF
+tailwind-g14 setup $VERSION: set up an ASUS ROG Zephyrus G14 2023 (GA402X)
+
+  sudo tailwind-g14 setup                 show the plan and ask about each optional step
+  sudo tailwind-g14 setup --yes           apply the recommended steps, no questions
+  sudo tailwind-g14 setup STEP...         apply only these steps
+  sudo tailwind-g14 setup --undo STEP...  undo steps (restores the backed-up files)
+  tailwind-g14 setup --status             what is applied
+  options: --dry-run (show, change nothing), --force (skip the model check)
+
+Steps (recommended ones marked *):
+  nvidia *   NVIDIA power management: runtime D3 and the device mode that lets Eco mode
+             keep apps off the GPU (modprobe options, initramfs), plus a boot entry that
+             switches the GPU MUX back to hybrid (the way out of Ultimate mode)
+  power *    small idle-power tweaks (NMI watchdog off, batched disk writes)
+  kde *      Plasma (Wayland): keep the compositor off the NVIDIA GPU in Eco/Integrated
+  hibernate  swapfile + resume, for sleep-then-hibernate (/swapfile on the root disk)
+  display    amdgpu options that fixed panel flicker/freezes on some units (kernel
+             command line, through /etc/default/grub.d)
+  ryzenadj   build RyzenAdj $RYZENADJ_TAG for custom power limits below the firmware minimum
+  face       face unlock: Howdy 3.0.2 + the IR camera, for the lock screen (Plasma),
+             sudo and admin prompts (two interactive steps follow, printed at the end)
+EOF
+}
+
+# ---------- helpers ----------
+DRY=0; YES=0; FORCE=0; UNDO=0; STATUS=0; STEPS=()
+say() { printf '%s\n' "$*"; }
+log() { [ $DRY = 1 ] && return 0; { printf '%s %s\n' "$(date -Is)" "$*" >>"$LOG"; } 2>/dev/null; }
+swap_active() { awk 'NR>1{print $1}' /proc/swaps | grep -qx "$1"; }
+step() { printf '\n== %s\n' "$*"; }
+run() { if [ $DRY = 1 ]; then say "   would run: $*"; else log "run: $*"; "$@"; fi; }
+die() { say "error: $*"; exit 1; }
+ask() { # ask "question" default(y|n)
+  [ $YES = 1 ] && { [ "$2" = y ]; return; }
+  local a; read -r -p "$1 [$( [ "$2" = y ] && echo Y/n || echo y/N )] " a </dev/tty || a=""
+  a=${a:-$2}; [[ $a =~ ^[Yy] ]]
+}
+backup() { # backup FILE (first time only)
+  local f=$1; [ -e "$f" ] || return 0
+  [ -e "$BACKUP$f" ] && return 0
+  [ $DRY = 1 ] && { say "   would back up $f"; return 0; }
+  mkdir -p "$(dirname "$BACKUP$f")" && cp -a "$f" "$BACKUP$f"
+}
+restore() { # restore FILE from backup, or remove it if it didn't exist before
+  local f=$1
+  if [ -e "$BACKUP$f" ]; then run cp -a "$BACKUP$f" "$f"; else run rm -f "$f"; fi
+}
+put() { # put SRC DEST [mode]
+  backup "$2"
+  if [ $DRY = 1 ]; then say "   would write $2"; return; fi
+  install -Dm"${3:-644}" "$1" "$2"; log "wrote $2"
+}
+fetch() { # fetch URL SHA256 DEST
+  [ $DRY = 1 ] && { say "   would download $1 (sha256 $2)"; return 0; }
+  curl -fsSL --retry 2 -o "$3" "$1" || return 1
+  echo "$2  $3" | sha256sum -c --quiet - || { rm -f "$3"; say "   checksum mismatch for $1"; return 1; }
+}
+applied() { grep -qx "$1" "$STATE/setup-applied" 2>/dev/null; }
+mark() { [ $DRY = 1 ] && return; mkdir -p "$STATE"; touch "$STATE/setup-applied"; grep -qx "$1" "$STATE/setup-applied" || echo "$1" >>"$STATE/setup-applied"; }
+unmark() { [ $DRY = 1 ] && return; [ -f "$STATE/setup-applied" ] && sed -i "/^$1\$/d" "$STATE/setup-applied"; }
+has() { command -v "$1" >/dev/null 2>&1; }
+cmdline_has() { grep -qw -- "$1" /etc/default/grub /etc/default/grub.d/*.cfg 2>/dev/null; }
+grub_snippet() { # grub_snippet NAME "params" | grub_snippet NAME ""  (remove)
+  local f=/etc/default/grub.d/tailwind-g14-$1.cfg
+  if [ -n "$2" ]; then
+    local t; t=$(mktemp)
+    printf '# Added by tailwind-g14 setup (%s); remove with: sudo tailwind-g14 setup --undo %s\nGRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT %s"\n' "$1" "$1" "$2" >"$t"
+    put "$t" "$f"; rm -f "$t"
+  else
+    run rm -f "$f"
+  fi
+  if has update-grub; then run update-grub; else say "   note: no update-grub here; add the kernel parameters to your boot loader by hand: $2"; fi
+}
+
+# ---------- checks ----------
+model() { cat /sys/class/dmi/id/product_name 2>/dev/null; }
+check_machine() {
+  local m; m=$(model)
+  if [[ $m != *GA402X* ]] && [ $FORCE = 0 ]; then
+    die "this is \"$m\", not a GA402X (ROG Zephyrus G14 2023). Use --force to continue anyway."
+  fi
+  has apt-get || say "note: not a Debian-family system; package steps (face, ryzenadj) won't work"
+  [ -d /sys/class/firmware-attributes/asus-armoury ] || say "note: the asus-armoury driver isn't loaded (kernel 6.15+ recommended); GPU and power-limit controls will be limited"
+}
+nvidia_installed() { [ -d /sys/module/nvidia ] || modinfo nvidia >/dev/null 2>&1 || ls /lib/modules/"$(uname -r)"/updates/dkms/nvidia.ko* >/dev/null 2>&1; }
+plasma_installed() { has startplasma-wayland || [ -d /usr/share/plasma ]; }
+
+# ---------- steps: status / apply / undo ----------
+has_mux() { [ -e /sys/class/firmware-attributes/asus-armoury/attributes/gpu_mux_mode/current_value ] && [ -d /etc/grub.d ]; }
+st_nvidia() {
+  if [ -f /etc/modprobe.d/tailwind-g14-nvidia.conf ] && { ! has_mux || [ -x /etc/grub.d/42_tailwind-g14-rescue ]; }; then echo applied
+  elif nvidia_installed; then echo "not applied"
+  else echo "n/a (no NVIDIA driver)"; fi
+}
+do_nvidia() {
+  nvidia_installed || { say "   no NVIDIA driver installed: skipped"; return 0; }
+  put $SHARE/tailwind-g14-nvidia.conf /etc/modprobe.d/tailwind-g14-nvidia.conf
+  has update-initramfs && run update-initramfs -u
+  # boot entry to undo Ultimate mode blind (only on machines with a GPU MUX)
+  if has_mux; then
+    put $SHARE/42_tailwind-g14-rescue /etc/grub.d/42_tailwind-g14-rescue 755
+    has update-grub && run update-grub
+  fi
+  mark nvidia; say "   done (takes effect after a restart)"
+}
+undo_nvidia() {
+  restore /etc/modprobe.d/tailwind-g14-nvidia.conf; has update-initramfs && run update-initramfs -u
+  if [ -e /etc/grub.d/42_tailwind-g14-rescue ]; then restore /etc/grub.d/42_tailwind-g14-rescue; has update-grub && run update-grub; fi
+  unmark nvidia
+}
+
+st_power() { [ -f /etc/sysctl.d/91-tailwind-g14-power.conf ] && echo applied || echo "not applied"; }
+do_power() { put $SHARE/91-tailwind-g14-power.conf /etc/sysctl.d/91-tailwind-g14-power.conf; run sysctl -q --system; mark power; say "   done"; }
+undo_power() { restore /etc/sysctl.d/91-tailwind-g14-power.conf; run sysctl -q --system; unmark power; }
+
+KWINENV=/etc/xdg/plasma-workspace/env/tailwind-g14-kwin.sh
+st_kde() { [ -f $KWINENV ] && echo applied || { plasma_installed && echo "not applied" || echo "n/a (no Plasma)"; }; }
+do_kde() {
+  plasma_installed || { say "   Plasma isn't installed: skipped"; return 0; }
+  put $SHARE/tailwind-g14-kwin.sh $KWINENV
+  mark kde; say "   done (applies at the next Plasma Wayland login)"
+}
+undo_kde() { restore $KWINENV; unmark kde; }
+
+SWAPFILE=/swapfile
+st_hibernate() { [ -f /etc/default/grub.d/tailwind-g14-resume.cfg ] && echo applied || { grep -q 'resume=' /etc/default/grub 2>/dev/null && echo "set outside tailwind-g14" || echo "not applied"; }; }
+do_hibernate() {
+  local fstype ram_gb size_gb free_gb uuid off
+  fstype=$(findmnt -no FSTYPE /)
+  ram_gb=$(awk '/MemTotal/{print int($2/1048576+0.99)}' /proc/meminfo)
+  size_gb=$(( ram_gb * 3 / 4 )); [ $size_gb -lt 8 ] && size_gb=8
+  free_gb=$(df -BG --output=avail / | tail -1 | tr -dc 0-9)
+  if [ "$(cat /sys/power/disk 2>/dev/null)" = "" ]; then say "   this kernel can't hibernate: skipped"; return 0; fi
+  if [ -e $SWAPFILE ] && ! swap_active $SWAPFILE; then
+    say "   $SWAPFILE exists but isn't swap in use: not touching it"; return 1
+  fi
+  if [ ! -e $SWAPFILE ]; then
+    [ "$free_gb" -ge $(( size_gb + 10 )) ] || { say "   needs ${size_gb} GB + 10 GB free on /, only ${free_gb} GB: skipped"; return 1; }
+    say "   creating a ${size_gb} GB swapfile ($fstype)"
+    case $fstype in
+      btrfs) run btrfs filesystem mkswapfile --size ${size_gb}g $SWAPFILE ;;
+      ext4|xfs) run mkswap --file $SWAPFILE --size ${size_gb}G -L tailwind-hibernate ;;
+      *) say "   root filesystem $fstype isn't supported for a hibernation swapfile: skipped"; return 1 ;;
+    esac
+  fi
+  if ! grep -q "^$SWAPFILE " /etc/fstab; then
+    backup /etc/fstab
+    # low priority: zram (if any) stays first; this is mainly for the hibernation image
+    [ $DRY = 1 ] && say "   would add $SWAPFILE to /etc/fstab" || echo "$SWAPFILE none swap defaults,pri=-2,nofail 0 0" >>/etc/fstab
+  fi
+  [ $DRY = 1 ] || swapon -p -2 $SWAPFILE 2>/dev/null || true
+  uuid=$(findmnt -no UUID /)
+  if [ "$fstype" = btrfs ]; then off=$(btrfs inspect-internal map-swapfile -r $SWAPFILE 2>/dev/null)
+  else off=$(filefrag -v $SWAPFILE 2>/dev/null | awk '$1=="0:"{print substr($4,1,length($4)-2)}'); fi
+  [ -n "$off" ] || [ $DRY = 1 ] || { say "   couldn't find the swapfile offset"; return 1; }
+  if cmdline_has 'resume=UUID=[^ "]*' || grep -q 'resume=' /etc/default/grub 2>/dev/null; then
+    say "   a resume= setting is already in your GRUB config: leaving it alone"
+  else
+    grub_snippet resume "resume=UUID=$uuid resume_offset=${off:-OFFSET}"
+    local t; t=$(mktemp); echo "RESUME=UUID=$uuid" >"$t"
+    put "$t" /etc/initramfs-tools/conf.d/resume; rm -f "$t"
+    has update-initramfs && run update-initramfs -u
+  fi
+  if [ $DRY = 0 ] && [ -n "$off" ]; then
+    cat /sys/class/block/"$(lsblk -no KNAME "$(findmnt -no SOURCE /)")"/dev >/sys/power/resume 2>/dev/null || true
+    echo "$off" >/sys/power/resume_offset 2>/dev/null || true
+  fi
+  mark hibernate
+  say "   done: the laptop hibernates after an hour asleep on battery (change it in the app)"
+  say "   note: apps holding memfd_secret memory (e.g. Bitwarden desktop) block hibernation;"
+  say "         tailwind-g14d closes them just before a timed hibernate"
+}
+undo_hibernate() {
+  grub_snippet resume ""
+  restore /etc/initramfs-tools/conf.d/resume; has update-initramfs && run update-initramfs -u
+  if grep -q "^$SWAPFILE " /etc/fstab; then backup /etc/fstab; run sed -i "\|^$SWAPFILE |d" /etc/fstab; fi
+  if [ -e $SWAPFILE ] && grep -q tailwind-hibernate <(blkid $SWAPFILE 2>/dev/null); then run swapoff $SWAPFILE; run rm -f $SWAPFILE; fi
+  unmark hibernate
+}
+
+DISPLAY_PARAMS="amdgpu.dcdebugmask=0x610 amdgpu.sg_display=0 amdgpu.freesync_video=1"
+st_display() { [ -f /etc/default/grub.d/tailwind-g14-display.cfg ] && echo applied || { cmdline_has amdgpu.dcdebugmask && echo "set outside tailwind-g14" || echo "not applied"; }; }
+do_display() {
+  if cmdline_has amdgpu.dcdebugmask; then say "   amdgpu.dcdebugmask is already set in your GRUB config: leaving it alone"; return 0; fi
+  grub_snippet display "$DISPLAY_PARAMS"
+  mark display; say "   done (after a restart). If the screen misbehaves: sudo tailwind-g14 setup --undo display"
+}
+undo_display() { grub_snippet display ""; unmark display; }
+
+RYZENADJ_BIN=/usr/local/libexec/tailwind-g14/ryzenadj
+st_ryzenadj() { [ -x $RYZENADJ_BIN ] && echo applied || echo "not applied"; }
+do_ryzenadj() {
+  run apt-get install -y --no-install-recommends git cmake build-essential libpci-dev || return 1
+  local src=/var/cache/tailwind-g14/RyzenAdj
+  run rm -rf $src
+  run git clone -q --depth 1 --branch $RYZENADJ_TAG $RYZENADJ_REPO $src || return 1
+  if [ $DRY = 0 ] && [ "$(git -C $src rev-parse HEAD)" != $RYZENADJ_COMMIT ]; then say "   unexpected RyzenAdj commit: not building"; return 1; fi
+  run cmake -S $src -B $src/build -DCMAKE_BUILD_TYPE=Release
+  run cmake --build $src/build -j"$(nproc)" || return 1
+  [ $DRY = 1 ] || install -Dm755 $src/build/ryzenadj $RYZENADJ_BIN
+  mark ryzenadj; say "   done: the Performance page's limits now go down to 5 W"
+}
+undo_ryzenadj() { run rm -f $RYZENADJ_BIN; unmark ryzenadj; }
+
+IREM=/usr/local/bin/linux-enable-ir-emitter
+st_face() { grep -qs pam_howdy /etc/pam.d/sudo /etc/pam.d/polkit-1 /etc/pam.d/kde-fingerprint && echo applied || echo "not applied"; }
+ir_device() { # the greyscale (IR) camera, as a stable /dev/v4l/by-path link
+  local d p
+  for d in /dev/video*; do
+    v4l2-ctl -d "$d" --list-formats 2>/dev/null | grep -q "'GREY'" || continue
+    for p in /dev/v4l/by-path/*; do [ "$(readlink -f "$p")" = "$d" ] && { echo "$p"; return; }; done
+    echo "$d"; return
+  done
+}
+do_face() {
+  local tmp; tmp=$(mktemp -d)
+  run apt-get install -y --no-install-recommends v4l-utils libopenblas-dev curl || return 1
+  if ! dpkg -s howdy >/dev/null 2>&1; then
+    fetch $HOWDY_URL $HOWDY_SHA "$tmp/howdy.deb" || return 1
+    say "   installing Howdy (builds its face library: a few minutes)"
+    run apt-get install -y --no-install-recommends "$tmp/howdy.deb" || return 1
+  fi
+  [ $DRY = 1 ] || ls /etc/howdy/dlib-data/*.dat >/dev/null 2>&1 || (cd /etc/howdy/dlib-data && ./install.sh) || return 1
+  # Howdy adds itself to the shared PAM stack (login screen, tty, su): take it out;
+  # tailwind-g14d adds it only to the lock screen, sudo and admin prompts.
+  run pam-auth-update --disable howdy
+  if [ ! -x $IREM ]; then
+    fetch $IREM_URL $IREM_SHA "$tmp/irem.tar.gz" && run tar -C /usr/local/bin --no-same-owner -xzf "$tmp/irem.tar.gz"
+  fi
+  local cam; cam=$(ir_device)
+  if [ $DRY = 0 ] && [ -f /etc/howdy/config.ini ]; then
+    backup /etc/howdy/config.ini
+    local k v
+    for kv in "device_path=${cam:-/dev/video2}" dark_threshold=100 certainty=3.5 timeout=5 abort_if_ssh=true abort_if_lid_closed=true; do
+      k=${kv%%=*}; v=${kv#*=}
+      grep -qE "^$k\s*=" /etc/howdy/config.ini && sed -i "s|^$k\s*=.*|$k = $v|" /etc/howdy/config.ini
+    done
+  fi
+  for f in /etc/pam.d/sudo /etc/pam.d/sudo-i /etc/pam.d/polkit-1 /etc/pam.d/kde-fingerprint; do backup "$f"; done
+  [ -f /usr/lib/pam.d/kde-fingerprint ] && run $DAEMON face lock on
+  run $DAEMON face sudo on
+  run $DAEMON face polkit on
+  rm -rf "$tmp"
+  mark face
+  say "   done. Two steps need you at the laptop, as your normal user:"
+  say "     1. linux-enable-ir-emitter configure   (finds the command that turns the IR light on;"
+  say "                                             on some cameras this can freeze USB: save your work first)"
+  say "     2. sudo howdy add                       (enrolls your face)"
+  say "   Settings (where it applies, strictness, faces): the Tailwind G14 app, System page."
+}
+undo_face() {
+  for p in lock sudo polkit; do run $DAEMON face $p off; done
+  dpkg -s howdy >/dev/null 2>&1 && run pam-auth-update --disable howdy
+  [ -f "$BACKUP/etc/howdy/config.ini" ] && restore /etc/howdy/config.ini
+  unmark face
+  say "   face unlock removed from all login rules (Howdy itself is still installed: apt purge howdy to remove it)"
+}
+
+# ---------- main ----------
+for a in "$@"; do
+  case $a in
+    -h|--help) usage; exit 0 ;;
+    --yes|-y) YES=1 ;;
+    --all) STEPS=(nvidia power kde hibernate display ryzenadj face) ;;
+    --dry-run|-n) DRY=1 ;;
+    --force) FORCE=1 ;;
+    --undo) UNDO=1 ;;
+    --status) STATUS=1 ;;
+    nvidia|power|kde|hibernate|display|ryzenadj|face) STEPS+=("$a") ;;
+    *) usage; die "unknown option or step: $a" ;;
+  esac
+done
+
+if [ $STATUS = 1 ]; then
+  say "Tailwind G14 setup $VERSION on: $(model)"
+  for s in $ALL_STEPS; do printf '  %-10s %s\n' "$s" "$(st_$s)"; done
+  exit 0
+fi
+[ "$(id -u)" = 0 ] || [ $DRY = 1 ] || die "run it with sudo: sudo tailwind-g14 setup"
+check_machine
+mkdir -p "$STATE" 2>/dev/null
+log "setup $VERSION args: $*"
+
+if [ $UNDO = 1 ]; then
+  [ ${#STEPS[@]} -gt 0 ] || die "which steps? e.g. sudo tailwind-g14 setup --undo display"
+  for s in "${STEPS[@]}"; do step "undo $s"; undo_$s; done
+  exit 0
+fi
+
+if [ ${#STEPS[@]} -eq 0 ]; then
+  say "Tailwind G14 setup $VERSION: $(model)"
+  [ $DRY = 1 ] && say "(dry run: nothing will be changed)"
+  STEPS=(nvidia power kde)
+  if [ $YES = 0 ]; then
+    say ""
+    say "Recommended (applied now): nvidia, power, kde. Optional ones next:"
+    ask "Hibernate after sleeping (creates a swapfile on /)?" n && STEPS+=(hibernate)
+    ask "Display fix (amdgpu options for panel flicker/freezes; only if your panel misbehaves)?" n && STEPS+=(display)
+    ask "Low power limits below 15 W (builds RyzenAdj)?" n && STEPS+=(ryzenadj)
+    ask "Face unlock with the IR camera (Howdy)?" n && STEPS+=(face)
+  fi
+fi
+fail=0
+for s in "${STEPS[@]}"; do
+  step "$s"
+  if [ "$(st_$s)" = applied ] && [ $DRY = 0 ]; then say "   already applied"; continue; fi
+  do_$s || { fail=1; say "   ($s did not complete; nothing else was changed for it)"; }
+done
+say ""
+say "Done. Status: tailwind-g14 setup --status   Undo a step: sudo tailwind-g14 setup --undo STEP"
+grep -qE 'nvidia|hibernate|display' <<<"${STEPS[*]}" && say "Restart once for the kernel and driver changes to take effect."
+exit $fail

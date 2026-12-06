@@ -1,0 +1,2 @@
+// g14 setup: after every package change, check for updates that affect it.
+DPkg::Post-Invoke { "[ -x /usr/libexec/tailwind-g14/update-check ] && /usr/libexec/tailwind-g14/update-check || true"; };

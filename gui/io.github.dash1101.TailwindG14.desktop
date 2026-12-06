@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tailwind G14
+GenericName=Laptop Control Center
+Comment=Power profile, NVIDIA GPU mode, battery, display and keyboard settings
+Exec=tailwind-g14-app
+Icon=io.github.dash1101.TailwindG14
+Categories=Settings;HardwareSettings;Qt;KDE;
+Keywords=battery;gpu;nvidia;power;fan;asus;rog;armoury;
+X-KDE-Shortcuts=Launch (1)
+X-DBUS-ServiceName=io.github.dash1101.TailwindG14
+StartupNotify=false

@@ -1,0 +1,7 @@
+{
+    "KPlugin": {
+        "Name": "G14 touchpad gestures",
+        "Description": "Three-finger swipe up/down changes the volume, three-finger tap mutes.",
+        "EnabledByDefault": true
+    }
+}

@@ -1,0 +1,24 @@
+[workspace]
+resolver = "3"
+members = ["crates/tailwind-hw", "crates/tailwind-ipc", "crates/tailwind-g14d", "crates/tailwind-g14", "crates/tailwind-g14-tray"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/dash1101/tailwind-g14"
+authors = ["dash1101"]
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+tempfile = "3"
+tailwind-hw = { path = "crates/tailwind-hw" }
+tailwind-ipc = { path = "crates/tailwind-ipc" }
+
+[profile.release]
+lto = "thin"
+strip = true
