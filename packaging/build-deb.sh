@@ -41,10 +41,16 @@ changelog() { # changelog PKG DEST
   install -m644 packaging/debian/copyright "$2/copyright"
 }
 
+deps() { # deps PART... -> "a, b, c" without empty parts
+  local out="" p
+  for p in "$@"; do [ -n "$p" ] && out="${out:+$out, }$p"; done
+  echo "$out"
+}
+
 shlibs() { # shlibs FILE... -> comma-separated Depends from the binaries' libraries
   local d; d=$(mktemp -d)
   mkdir -p "$d/debian"; printf 'Source: x\n\nPackage: x\nArchitecture: any\n' >"$d/debian/control"
-  (cd "$d" && dpkg-shlibdeps -O "$@" 2>/dev/null | sed -n 's/^shlibs:Depends=//p')
+  (cd "$d" && dpkg-shlibdeps -O "$@" | sed -n 's/^shlibs:Depends=//p') || echo "   (dpkg-shlibdeps failed for: $*)" >&2
   rm -rf "$d"
 }
 
@@ -84,7 +90,7 @@ Installed-Size: $SIZE
 Section: admin
 Priority: optional
 Homepage: https://github.com/dash1101/tailwind-g14
-Depends: $LIBS, init-system-helpers (>= 1.54), polkitd | policykit-1, upower, power-profiles-daemon, dbus, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-shapes, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, qml6-module-qtquick-window, qml6-module-qtqml-workerscript
+Depends: $(deps "$LIBS" "init-system-helpers (>= 1.54)"), polkitd | policykit-1, upower, power-profiles-daemon, dbus, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-shapes, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, qml6-module-qtquick-window, qml6-module-qtqml-workerscript
 Recommends: pipewire-bin, wireplumber, pulseaudio-utils, kscreen, x11-xserver-utils, v4l-utils, qml6-module-org-kde-desktop
 Suggests: tailwind-g14-kwin, nvidia-driver, wlr-randr
 Description: Control center for the ASUS ROG Zephyrus G14 2023 (GA402X)
@@ -118,7 +124,7 @@ Installed-Size: $(du -sk --exclude=DEBIAN "$K" | cut -f1)
 Section: kde
 Priority: optional
 Homepage: https://github.com/dash1101/tailwind-g14
-Depends: $LIBS, tailwind-g14 (= $VERSION-$REV), kwin-wayland (>= ${KEPOCH}${KUP}~), kwin-wayland (<< ${KEPOCH}${KNEXT}~)
+Depends: $(deps "$LIBS" "tailwind-g14 (= $VERSION-$REV)" "kwin-wayland (>= ${KEPOCH}${KUP}~)" "kwin-wayland (<< ${KEPOCH}${KNEXT}~)")
 Description: Tailwind G14 touchpad gestures for KWin (Plasma 6, Wayland)
  Three-finger swipe up/down changes the volume, three-finger tap mutes. A KWin
  plugin built for KWin $KUP exactly (KWin refuses plugins built for another
