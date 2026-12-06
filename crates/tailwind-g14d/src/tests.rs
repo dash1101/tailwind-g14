@@ -35,6 +35,10 @@ fn node(root: &Path, p: &str, mode: u32) {
     fs::create_dir_all(p.parent().unwrap()).unwrap();
     fs::write(&p, "").unwrap();
     fs::set_permissions(&p, fs::Permissions::from_mode(mode)).unwrap();
+    // Real device nodes belong to group video/render, never root. When the tests run as
+    // root (CI containers) the fake ones would otherwise be group root, which the lock
+    // check rightly treats as "only root can open it".
+    let _ = std::os::unix::fs::chown(&p, None, Some(44));
 }
 
 fn mode(fs: &Sysfs, p: &str) -> u32 {
