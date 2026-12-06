@@ -7,6 +7,10 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QQmlApplicationEngine>
+#include <QElapsedTimer>
+#include <algorithm>
+#include <cstdio>
+#include <memory>
 #include <QFileInfo>
 #include <QLibraryInfo>
 #include <QQuickStyle>
@@ -16,6 +20,8 @@ using namespace Qt::StringLiterals;
 
 int main(int argc, char *argv[])
 {
+    QElapsedTimer startup;
+    startup.start();
     QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationDomain(u"dash1101.github.io"_s);
     QCoreApplication::setApplicationName(u"TailwindG14"_s);
@@ -30,9 +36,17 @@ int main(int argc, char *argv[])
     }
 
     // Optional: --page overview|graphics|performance|system
+    //           --background  load hidden (the tray preloads the app this way, so the ROG
+    //                         key only has to show an existing window: instant)
     const QStringList args = app.arguments();
-    const qsizetype pi = args.indexOf(u"--page"_s);
-    const int tab = pi >= 0 ? QStringList{u"overview"_s, u"graphics"_s, u"performance"_s, u"system"_s}.indexOf(args.value(pi + 1)) : 0;
+    auto pageOf = [](const QStringList &a) {
+        const qsizetype pi = a.indexOf(u"--page"_s);
+        return pi >= 0 ? QStringList{u"overview"_s, u"graphics"_s, u"performance"_s, u"system"_s}.indexOf(a.value(pi + 1)) : -1;
+    };
+    const int tab = std::max<int>(0, pageOf(args));
+    const bool background = args.contains(u"--background"_s);
+    // Closing the window hides it; the app stays loaded for the next key press.
+    app.setQuitOnLastWindowClosed(false);
 
     KDBusService service(KDBusService::Unique); // exits here if already running
 
@@ -47,14 +61,53 @@ int main(int argc, char *argv[])
     if (tab > 0)
         win->setProperty("tab", tab);
 
-    QObject::connect(&service, &KDBusService::activateRequested, win, [win] {
-        if (win->isVisible() && win->isActive()) {
-            win->close(); // second press of the key closes it, like Armoury Crate
-            return;
-        }
+    if (qEnvironmentVariableIsSet("TAILWIND_TIMING")) {
+        fprintf(stderr, "startup: QML loaded after %lld ms\n", (long long)startup.elapsed());
+        auto once = std::make_shared<QMetaObject::Connection>();
+        *once = QObject::connect(win, &QQuickWindow::frameSwapped, win, [once, &startup] {
+            fprintf(stderr, "startup: first frame after %lld ms\n", (long long)startup.elapsed());
+            QObject::disconnect(*once);
+        });
+    }
+
+    static QElapsedTimer shown;
+    if (qEnvironmentVariableIsSet("TAILWIND_TIMING")) {
+        QObject::connect(win, &QWindow::activeChanged, win, [win] {
+            fprintf(stderr, "window %s\n", win->isActive() ? "focused" : "unfocused");
+        });
+        QObject::connect(win, &QWindow::visibleChanged, win, [](bool v) {
+            fprintf(stderr, "window %s\n", v ? "shown" : "hidden");
+        });
+        QObject::connect(win, &QQuickWindow::frameSwapped, win, [] {
+            if (shown.isValid()) {
+                fprintf(stderr, "show: first frame after %lld ms\n", (long long)shown.elapsed());
+                shown.invalidate();
+            }
+        });
+    }
+    auto present = [win] {
+        shown.start();
         win->show();
         win->raise();
         win->requestActivate();
+    };
+    if (!background)
+        present();
+
+    // Another launch, or D-Bus activation (the ROG key, the tray): show, or hide if it's
+    // already in front (second press closes it, like Armoury Crate). A second
+    // --background launch (tray preload) changes nothing.
+    QObject::connect(&service, &KDBusService::activateRequested, win, [win, present, pageOf](const QStringList &a, const QString &) {
+        if (a.contains(u"--background"_s))
+            return;
+        const int page = pageOf(a);
+        if (page >= 0)
+            win->setProperty("tab", page);
+        if (win->isVisible() && win->isActive() && page < 0) {
+            win->close();
+            return;
+        }
+        present();
     });
     return app.exec();
 }

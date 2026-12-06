@@ -40,6 +40,20 @@ impl Ctx<'_> {
         let _ = self.notes.notify("Tailwind G14", 0, icon, summary, body, &[], HashMap::new(), 6000).await;
     }
 
+    /// Show the app: D-Bus activation reaches the preloaded instance at once (and starts it
+    /// through its D-Bus service file if it isn't running); spawning is the fallback.
+    async fn open_app(&self) -> Result<(), String> {
+        let platform_data: HashMap<&str, zbus::zvariant::Value<'_>> = HashMap::new();
+        let r = self
+            .sess
+            .call_method(Some(APP_ID), APP_PATH, Some("org.freedesktop.Application"), "Activate", &(platform_data,))
+            .await;
+        if r.is_ok() {
+            return Ok(());
+        }
+        start_app(&[]).map_err(|e| format!("cannot start tailwind-g14-app: {e}"))
+    }
+
     /// Persistent, critical notification with a "Don't hibernate" button.
     async fn hibernate_warning(&self, seconds: u32, reason: &str, closing: &[String]) -> Option<u32> {
         let pretty: Vec<&str> = closing
@@ -160,10 +174,7 @@ impl Ctx<'_> {
                 Ok(())
             }
             Cmd::Quit => return false,
-            Cmd::OpenApp => match std::process::Command::new("tailwind-g14-app").spawn() {
-                Ok(_) => Ok(()),
-                Err(e) => Err(format!("cannot start tailwind-g14: {e}")),
-            },
+            Cmd::OpenApp => self.open_app().await,
             // Through tailwind-g14d, which handles Custom and ending it; PPD directly if tailwind-g14d is down.
             Cmd::Profile(p) => {
                 let name = if p == "custom" { p } else { tailwind_ipc::platform_name(p).unwrap_or(p) };
@@ -248,6 +259,18 @@ async fn main() -> ExitCode {
     }
 }
 
+/// Start the app and reap it when it exits, so no zombie stays behind.
+fn start_app(args: &[&str]) -> std::io::Result<()> {
+    let mut child = std::process::Command::new("tailwind-g14-app").args(args).spawn()?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+const APP_ID: &str = "io.github.dash1101.TailwindG14";
+const APP_PATH: &str = "/io/github/dash1101/TailwindG14";
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sys = Connection::system().await?;
     let sess = Connection::session().await?;
@@ -298,6 +321,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut hibernate_warning = ctx.ctl.receive_hibernate_warning().await?;
     let mut note_actions = ctx.notes.receive_action_invoked().await?;
     let mut warning_id: Option<u32> = None;
+    // Preload the app hidden a little after login, so the ROG key and the tray only have to
+    // show a window that already exists.
+    if st.config.preload_app {
+        let sess = ctx.sess.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(8)).await;
+            let running = match zbus::fdo::DBusProxy::new(&sess).await {
+                Ok(p) => p.name_has_owner(APP_ID.try_into().expect("valid bus name")).await.unwrap_or(false),
+                Err(_) => false,
+            };
+            if !running {
+                let _ = start_app(&["--background"]);
+            }
+        });
+    }
     // Sound: apply once the filter is up, then follow audio device events (headphones
     // plugged in or out, the filter restarted by PipeWire).
     {

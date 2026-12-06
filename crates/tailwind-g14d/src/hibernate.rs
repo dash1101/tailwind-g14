@@ -47,6 +47,14 @@ pub fn clear_alarm(fs: &Sysfs) -> Result<(), String> {
 /// Processes holding memfd_secret memory: (pid, name).
 pub fn blockers(fs: &Sysfs) -> Vec<(u32, String)> {
     let mut out = Vec::new();
+    // memfd_secret holders always show as "[disabled]" here; while hibernation is
+    // available there's nothing to find, and the scan (every open file of every process)
+    // costs ~50 ms.
+    if let Ok(Some(disk)) = fs.read_opt("/sys/power/disk") {
+        if !disk.contains("[disabled]") {
+            return out;
+        }
+    }
     let Ok(pids) = fs.list("/proc") else { return out };
     for pid in pids.iter().filter_map(|p| p.parse::<u32>().ok()) {
         let Ok(fds) = std::fs::read_dir(fs.path(format!("/proc/{pid}/fd"))) else { continue };

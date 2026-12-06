@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.1 (2026-12-06)
+
+- **The app opens instantly.** The tray loads it hidden shortly after login, and the ROG key and the tray icon show that window through D-Bus activation: about one frame (~17 ms) instead of ~750 ms. Closing the window hides it. Set `"preload_app": false` in `~/.config/tailwind-g14/tray.json` to load it on demand instead (about 40-70 MB of memory while hidden, no CPU).
+- Status calls are about 4x faster: the scan for apps blocking hibernation only runs when hibernation is disabled, and the scan for dGPU users is shared between callers for 2 s.
+- The tray no longer leaves exited app processes behind (zombies).
+
 ## 0.1.0 (2026-12-06)
 
 First public release, for the ASUS ROG Zephyrus G14 2023 (GA402X) on Debian 13.

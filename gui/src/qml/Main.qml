@@ -6,6 +6,7 @@ import TailwindBackend
 Kirigami.ApplicationWindow {
     id: root
     title: "Tailwind G14"
+    visible: false // shown from C++ (stays hidden with --background)
     width: Kirigami.Units.gridUnit * 30
     height: Kirigami.Units.gridUnit * 42
     minimumWidth: Kirigami.Units.gridUnit * 22

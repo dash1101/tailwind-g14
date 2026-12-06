@@ -9,4 +9,5 @@ Categories=Settings;HardwareSettings;Qt;KDE;
 Keywords=battery;gpu;nvidia;power;fan;asus;rog;armoury;
 X-KDE-Shortcuts=Launch (1)
 X-DBUS-ServiceName=io.github.dash1101.TailwindG14
+DBusActivatable=true
 StartupNotify=false

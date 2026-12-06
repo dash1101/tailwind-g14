@@ -25,11 +25,13 @@ pub struct TrayConfig {
     pub sound_custom: [f64; 10],
     /// Also use the profile on headphones (otherwise flat there).
     pub sound_headphones: bool,
+    /// Keep the app loaded in the background so it opens instantly.
+    pub preload_app: bool,
 }
 
 impl Default for TrayConfig {
     fn default() -> Self {
-        TrayConfig { auto_refresh: true, battery_hz: 60, manual_hz: None, gesture_volume_step: 5, gesture_swipe: true, gesture_tap: true, sound_profile: "speakers".into(), sound_custom: [0.0; 10], sound_headphones: false }
+        TrayConfig { auto_refresh: true, battery_hz: 60, manual_hz: None, gesture_volume_step: 5, gesture_swipe: true, gesture_tap: true, sound_profile: "speakers".into(), sound_custom: [0.0; 10], sound_headphones: false, preload_app: true }
     }
 }
 

@@ -2,7 +2,7 @@
 
 use crate::{gpulock, hibernate, policy, polkit::authorize, ppd, LoginProxy};
 use tailwind_hw::{gpu, power, Snapshot, Sysfs};
-use tailwind_ipc::{CustomProfile, GpuMode, Settings, Status};
+use tailwind_ipc::{CustomProfile, GpuMode, GpuUser, Settings, Status};
 use std::{
     fs, io,
     path::PathBuf,
@@ -28,7 +28,13 @@ pub struct Daemon {
     /// The user cancelled the pending low-battery hibernate.
     cancel: AtomicBool,
     rapl: std::sync::Mutex<RaplState>,
+    /// Last scan for dGPU users: (when, dGPU address, users). Status polls from the app
+    /// and the tray share it.
+    gpu_users: std::sync::Mutex<Option<GpuUsersScan>>,
 }
+
+/// A scan for dGPU users: when, for which dGPU address, and who.
+type GpuUsersScan = (std::time::Instant, Option<String>, Vec<GpuUser>);
 
 /// Last RAPL reading (time, (energy, range)) and the power computed from it.
 type RaplReading = (std::time::Instant, (u64, u64));
@@ -56,6 +62,7 @@ impl Daemon {
             critical_done: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             rapl: std::sync::Mutex::new((None, None)),
+            gpu_users: std::sync::Mutex::new(None),
         }
     }
 
@@ -369,6 +376,20 @@ impl Daemon {
         }
     }
 
+    /// Processes holding the dGPU, rescanned at most every 2 s (a scan reads every open
+    /// file of every process).
+    fn gpu_users(&self, pci: Option<&str>) -> Vec<GpuUser> {
+        let mut c = self.gpu_users.lock().unwrap();
+        if let Some((t, p, users)) = c.as_ref() {
+            if t.elapsed() < std::time::Duration::from_secs(2) && p.as_deref() == pci {
+                return users.clone();
+            }
+        }
+        let users = gpulock::users(&self.fs, pci);
+        *c = Some((std::time::Instant::now(), pci.map(String::from), users.clone()));
+        users
+    }
+
     pub async fn status(&self) -> Status {
         let settings = self.settings.lock().await.clone();
         let hw = Snapshot::read(&self.fs);
@@ -379,7 +400,7 @@ impl Daemon {
             gpu_locked: pci.is_some() && gpulock::is_locked(&self.fs),
             gpu_lock_effective: gpulock::lock_effective(&self.fs),
             gpu_pending_reboot: gpulock::pending(&self.fs),
-            gpu_users: gpulock::users(&self.fs, pci.as_deref()),
+            gpu_users: self.gpu_users(pci.as_deref()),
             low_power_limits: crate::smu::available(&self.fs),
             hibernate_configured: self.fs.read_opt("/sys/power/resume").ok().flatten().is_some_and(|r| r != "0:0"),
             hibernate_blockers: hibernate::blockers(&self.fs).into_iter().map(|(_, n)| n).collect(),

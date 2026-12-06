@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(tailwind-g14-app VERSION 0.1.0 LANGUAGES CXX)
+project(tailwind-g14-app VERSION 0.1.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -32,6 +32,8 @@ target_link_libraries(tailwind-g14-app PRIVATE Qt6::Core Qt6::Gui Qt6::Qml Qt6::
 
 install(TARGETS tailwind-g14-app RUNTIME DESTINATION bin)
 install(FILES io.github.dash1101.TailwindG14.desktop DESTINATION share/applications)
+# D-Bus activation: the ROG key and the tray show the (preloaded) app without a new process
+install(FILES io.github.dash1101.TailwindG14.service DESTINATION share/dbus-1/services)
 install(FILES icons/io.github.dash1101.TailwindG14.svg DESTINATION share/icons/hicolor/scalable/apps)
 # The ROG / Armoury Crate (M4) key opens the app: kglobalaccel reads X-KDE-Shortcuts here.
 install(FILES io.github.dash1101.TailwindG14.desktop DESTINATION share/kglobalaccel)
