@@ -109,7 +109,8 @@ if [ $BUILD_KWIN = 1 ]; then
   K=$WORK/tailwind-g14-kwin
   DESTDIR=$K cmake --install target/kwin --strip >/dev/null
   changelog tailwind-g14-kwin "$K/usr/share/doc/tailwind-g14-kwin"
-  KWIN=$(dpkg-query -W -f='${Version}' kwin-wayland)                        # e.g. 4:6.3.6-1+deb13u1
+  # KWin's version (kwin-dev and kwin-wayland come from the same source package)
+  KWIN=$(dpkg-query -W -f='${Version}' kwin-dev)                            # e.g. 4:6.3.6-1+deb13u1
   KUP=$(echo "$KWIN" | sed -E 's/^[0-9]+://; s/-[^-]*$//')                  # 6.3.6
   KEPOCH=$(echo "$KWIN" | sed -nE 's/^([0-9]+):.*/\1:/p')
   KNEXT=$(echo "$KUP" | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')
