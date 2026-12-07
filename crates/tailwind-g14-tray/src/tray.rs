@@ -15,10 +15,8 @@ pub enum Cmd {
     GpuMode(GpuMode),
     EcoOnBattery(bool),
     RefreshRate(u32),
-    /// Touchpad gesture: volume steps (negative = down).
-    VolumeStep(i32),
-    ToggleMute,
     Gestures { step: u32, swipe: bool, tap: bool },
+    GestureSpeed(u32),
     Sound { profile: String, custom: [f64; 10], headphones: bool },
     /// Re-apply the sound profile (startup, filter restarted, headphones plugged/unplugged).
     SoundReapply,

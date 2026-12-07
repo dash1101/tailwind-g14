@@ -33,6 +33,8 @@ struct Ctx<'a> {
     kbd: KbdBacklightProxy<'a>,
     notes: NotificationsProxy<'a>,
     fs: Sysfs,
+    /// Shared with the gesture volume task.
+    gestures: std::sync::Arc<std::sync::Mutex<audio::GestureCfg>>,
 }
 
 impl Ctx<'_> {
@@ -107,19 +109,6 @@ impl Ctx<'_> {
         st.panel = screen::read().await;
     }
 
-    /// Volume OSD: Plasma's own popup (0 shows as muted).
-    async fn volume_osd(&self, r: Result<(u32, bool), String>) {
-        match r {
-            Ok((v, muted)) => {
-                let _ = self
-                    .sess
-                    .call_method(Some("org.kde.plasmashell"), "/org/kde/osdService", Some("org.kde.osdService"), "volumeChanged", &(if muted { 0 } else { v as i32 }))
-                    .await;
-            }
-            Err(e) => eprintln!("tailwind-g14-tray: {e}"),
-        }
-    }
-
     /// Push the configured sound profile into the filter (flat on headphones unless enabled).
     async fn apply_sound(&self, st: &State) {
         let profile = sound::Profile::parse(&st.config.sound_profile).unwrap_or(sound::Profile::Speakers);
@@ -133,18 +122,6 @@ impl Ctx<'_> {
     async fn run(&self, st: &mut State, cmd: Cmd) -> bool {
         // Gestures arrive many times a second: handle them without the full refresh below.
         match cmd {
-            Cmd::VolumeStep(n) => {
-                if st.config.gesture_swipe {
-                    self.volume_osd(audio::step(n, st.config.gesture_volume_step.clamp(1, 20)).await).await;
-                }
-                return true;
-            }
-            Cmd::ToggleMute => {
-                if st.config.gesture_tap {
-                    self.volume_osd(audio::toggle_mute().await).await;
-                }
-                return true;
-            }
             Cmd::Sound { profile, custom, headphones } => {
                 st.config.sound_profile = profile;
                 st.config.sound_custom = custom;
@@ -161,14 +138,23 @@ impl Ctx<'_> {
                 st.config.gesture_volume_step = step;
                 st.config.gesture_swipe = swipe;
                 st.config.gesture_tap = tap;
+                *self.gestures.lock().unwrap() = audio::GestureCfg { step: step.clamp(1, 20), swipe, tap };
                 st.config.save();
                 st.config.write_plugin_config();
+                config::notify_plugin(&self.sess).await;
+                return true;
+            }
+            Cmd::GestureSpeed(speed) => {
+                st.config.gesture_speed = speed;
+                st.config.save();
+                st.config.write_plugin_config();
+                config::notify_plugin(&self.sess).await;
                 return true;
             }
             _ => {}
         }
         let res: Result<(), String> = match cmd {
-            Cmd::VolumeStep(_) | Cmd::ToggleMute | Cmd::Gestures { .. } | Cmd::Sound { .. } | Cmd::SoundReapply => Ok(()),
+            Cmd::Gestures { .. } | Cmd::GestureSpeed(_) | Cmd::Sound { .. } | Cmd::SoundReapply => Ok(()),
             Cmd::Refresh => {
                 self.refresh(st).await;
                 Ok(())
@@ -282,9 +268,12 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         notes: NotificationsProxy::new(&sess).await?,
         fs: Sysfs::system(),
         sess,
+        gestures: Default::default(),
     };
 
     let mut st = State { config: config::TrayConfig::load(), ..Default::default() };
+    *ctx.gestures.lock().unwrap() = audio::GestureCfg { step: st.config.gesture_volume_step.clamp(1, 20), swipe: st.config.gesture_swipe, tap: st.config.gesture_tap };
+    let vol = audio::spawn(ctx.sess.clone(), ctx.gestures.clone());
     if let Some(p) = screen::read().await {
         xmodes::ensure(&p.rates).await;
         if let (false, Some(hz)) = (st.config.auto_refresh, st.config.manual_hz) {
@@ -309,7 +298,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         vrr: st.panel.as_ref().and_then(|p| p.vrr).map(|v| v.as_str().to_string()).unwrap_or_default(),
     };
     *view.lock().unwrap() = to_view(&st);
-    ctx.sess.object_server().at(api::PATH, api::SessionApi { tx: tx.clone(), view: view.clone() }).await?;
+    ctx.sess.object_server().at(api::PATH, api::SessionApi { tx: tx.clone(), vol, view: view.clone() }).await?;
     if let Err(e) = ctx.sess.request_name(api::NAME).await {
         eprintln!("tailwind-g14-tray: {}: {e} (is another tray running?)", api::NAME);
         return Err(e.into());
@@ -317,6 +306,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let handle = G14Tray { st: st.clone(), tx }.spawn().await?;
 
     st.config.write_plugin_config();
+    config::notify_plugin(&ctx.sess).await;
     let mut daemon_changed = ctx.ctl.receive_changed().await?;
     let mut hibernate_warning = ctx.ctl.receive_hibernate_warning().await?;
     let mut note_actions = ctx.notes.receive_action_invoked().await?;

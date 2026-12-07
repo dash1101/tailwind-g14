@@ -41,6 +41,7 @@ pub trait Login {
     fn inhibit(&self, what: &str, who: &str, why: &str, mode: &str) -> zbus::Result<zbus::zvariant::OwnedFd>;
     fn suspend(&self, interactive: bool) -> zbus::Result<()>;
     fn hibernate(&self, interactive: bool) -> zbus::Result<()>;
+    fn power_off(&self, interactive: bool) -> zbus::Result<()>;
     #[zbus(signal)]
     fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
     #[zbus(signal)]
@@ -58,6 +59,8 @@ async fn watch_power(conn: Connection, d: Arc<Daemon>) -> zbus::Result<()> {
     let mut changes = upower.receive_on_battery_changed().await;
     changes.next().await; // the first item is the current value
     while changes.next().await.is_some() {
+        // Plasma switches its per-power-source profile right away; that keeps Custom.
+        d.expect_auto_switch(15);
         // USB-C chargers can flap while negotiating; settle first.
         tokio::time::sleep(Duration::from_secs(3)).await;
         d.reconcile("power source changed").await;
@@ -80,10 +83,12 @@ async fn watch_logind(conn: Connection, d: Arc<Daemon>) -> zbus::Result<()> {
             Some(s) = sleep.next() => {
                 let start = s.args().map(|a| a.start).unwrap_or(false);
                 if start {
+                    d.expect_auto_switch(15);
                     d.before_sleep().await;
                     drop(lock.take()); // let the suspend go ahead
                 } else {
                     lock = take_lock().await.map_err(|e| eprintln!("tailwind-g14d: sleep inhibitor: {e}")).ok();
+                    d.expect_auto_switch(20);
                     d.after_sleep(&login).await;
                     tokio::time::sleep(Duration::from_secs(2)).await;
                     d.reconcile("resume").await;
@@ -91,6 +96,9 @@ async fn watch_logind(conn: Connection, d: Arc<Daemon>) -> zbus::Result<()> {
                 }
             }
             Some(_) = sessions.next() => {
+                // Plasma's power management starts a few seconds into the session and
+                // applies its per-power-source profile; that keeps Custom.
+                d.expect_auto_switch(60);
                 // logind grants device ACLs to the new session; re-apply the GPU lock after it.
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 d.reconcile("new session").await;
@@ -106,7 +114,7 @@ async fn watch_profile(conn: Connection, d: Arc<Daemon>) -> zbus::Result<()> {
     changes.next().await; // current value
     while let Some(c) = changes.next().await {
         let Ok(name) = c.get().await else { continue };
-        if d.profile_changed(&name).await {
+        if d.profile_changed(&conn, &name).await {
             notify(&conn).await;
         }
         // the firmware drops custom fan curves on every switch; Custom re-applies here

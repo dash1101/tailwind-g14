@@ -5,8 +5,10 @@
 //  - 3-finger tap: mute toggle. libinput reports that tap as a middle click; it is taken
 //    over for touchpads only, so a mouse's middle button still works.
 // All 3-finger swipes are taken (Plasma 6 uses 4 fingers for its own gestures).
-// On/off switches: ~/.config/tailwind-g14rc [Gestures] SwipeVolume / TapMute (written by the
-// g14 tray from the control center, watched live). Off = the gesture passes through.
+// Settings: ~/.config/tailwind-g14rc [Gestures] SwipeVolume / TapMute / UnitsPerStep (written
+// by the g14 tray from the control center, watched live). Off = the gesture passes through.
+// UnitsPerStep is the finger travel per volume step: the tray scales it with the step size,
+// so smaller steps come more often at the same speed.
 // Built against the exact KWin version installed; rebuild after KWin upgrades.
 
 #include <core/inputdevice.h>
@@ -26,8 +28,8 @@ using namespace KWin;
 
 namespace
 {
-// Swipe distance (KWin gesture units, roughly device pixels) per volume step.
-constexpr qreal UnitsPerStep = 90;
+// Default swipe distance (KWin gesture units, roughly device pixels) per volume step.
+constexpr qreal DefaultUnitsPerStep = 90;
 
 void callTray(const QString &method, const QVariantList &args = {})
 {
@@ -67,13 +69,13 @@ public:
         }
         m_acc += delta.y(); // up is negative
         int steps = 0;
-        while (m_acc <= -UnitsPerStep) {
+        while (m_acc <= -m_unitsPerStep) {
             ++steps;
-            m_acc += UnitsPerStep;
+            m_acc += m_unitsPerStep;
         }
-        while (m_acc >= UnitsPerStep) {
+        while (m_acc >= m_unitsPerStep) {
             --steps;
-            m_acc -= UnitsPerStep;
+            m_acc -= m_unitsPerStep;
         }
         if (steps != 0) {
             callTray(QStringLiteral("GestureVolume"), {steps});
@@ -108,6 +110,7 @@ private:
         const KConfigGroup g = m_config->group(QStringLiteral("Gestures"));
         m_swipe = g.readEntry("SwipeVolume", true);
         m_tap = g.readEntry("TapMute", true);
+        m_unitsPerStep = qBound<qreal>(4, g.readEntry("UnitsPerStep", DefaultUnitsPerStep), 1000);
     }
 
     bool finish()
@@ -122,6 +125,7 @@ private:
     KConfigWatcher::Ptr m_watcher;
     bool m_swipe = true;
     bool m_tap = true;
+    qreal m_unitsPerStep = DefaultUnitsPerStep;
     bool m_active = false;
     qreal m_acc = 0;
 };

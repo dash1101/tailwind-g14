@@ -86,14 +86,32 @@ Kirigami.ScrollablePage {
                 checked: Backend.gestureSwipe
                 onToggled: Backend.setGestures(Backend.gestureStep, checked, Backend.gestureTap)
             }
-            RowLayout {
+            GridLayout {
                 enabled: Backend.gestureSwipe
                 Layout.leftMargin: Kirigami.Units.gridUnit * 2
+                Layout.fillWidth: true
+                columns: 2
                 QQC2.Label { text: "Step:"; opacity: 0.7 }
                 Segmented {
+                    Layout.fillWidth: true
                     current: Backend.gestureStep
-                    options: [{ value: 2, label: "2 %" }, { value: 5, label: "5 %" }, { value: 10, label: "10 %" }]
+                    options: [{ value: 1, label: "1 %" }, { value: 2, label: "2 %" }, { value: 5, label: "5 %" }, { value: 10, label: "10 %" }]
                     onPicked: value => Backend.setGestures(value, Backend.gestureSwipe, Backend.gestureTap)
+                }
+                QQC2.Label { text: "Speed:"; opacity: 0.7 }
+                Segmented {
+                    Layout.fillWidth: true
+                    current: Backend.gestureSpeed
+                    options: [{ value: 1, label: "Slower" }, { value: 2, label: "Normal" }, { value: 3, label: "Faster" }]
+                    onPicked: value => Backend.setGestureSpeed(value)
+                }
+                QQC2.Label {
+                    Layout.columnSpan: 2
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    font: Kirigami.Theme.smallFont
+                    opacity: 0.7
+                    text: "Speed is how far your fingers travel per percent, whatever the step: smaller steps just update more often. 2 % feels like Windows."
                 }
             }
             QQC2.Switch {

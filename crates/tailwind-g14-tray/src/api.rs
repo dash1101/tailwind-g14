@@ -20,6 +20,8 @@ pub struct View {
 
 pub struct SessionApi {
     pub tx: UnboundedSender<Cmd>,
+    /// Gesture volume task (kept off the main loop so it never waits behind a refresh).
+    pub vol: UnboundedSender<crate::audio::VolCmd>,
     pub view: Arc<Mutex<View>>,
 }
 
@@ -51,13 +53,25 @@ impl SessionApi {
 
     /// From the KWin gestures plugin: 3-finger swipe, in steps (negative = down).
     fn gesture_volume(&self, steps: i32) -> fdo::Result<()> {
-        self.tx.send(Cmd::VolumeStep(steps)).map_err(|e| fdo::Error::Failed(e.to_string()))
+        self.vol.send(crate::audio::VolCmd::Step(steps)).map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
     /// (volume step %, swipe enabled, tap enabled)
     fn get_gestures(&self) -> (u32, bool, bool) {
         let c = crate::config::TrayConfig::load();
         (c.gesture_volume_step, c.gesture_swipe, c.gesture_tap)
+    }
+
+    /// Swipe speed: 1 slower, 2 normal, 3 faster.
+    fn get_gesture_speed(&self) -> u32 {
+        crate::config::TrayConfig::load().gesture_speed
+    }
+
+    fn set_gesture_speed(&self, speed: u32) -> fdo::Result<()> {
+        if !(1..=3).contains(&speed) {
+            return Err(fdo::Error::InvalidArgs("speed must be 1-3".into()));
+        }
+        self.tx.send(Cmd::GestureSpeed(speed)).map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
     fn set_gestures(&self, step: u32, swipe: bool, tap: bool) -> fdo::Result<()> {
@@ -91,7 +105,7 @@ impl SessionApi {
 
     /// From the KWin gestures plugin: 3-finger tap.
     fn gesture_mute(&self) -> fdo::Result<()> {
-        self.tx.send(Cmd::ToggleMute).map_err(|e| fdo::Error::Failed(e.to_string()))
+        self.vol.send(crate::audio::VolCmd::Mute).map_err(|e| fdo::Error::Failed(e.to_string()))
     }
 
     fn set_auto_refresh(&self, enabled: bool) -> fdo::Result<()> {

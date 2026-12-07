@@ -35,6 +35,8 @@ Useful whether or not you use the app.
 - s2idle only (no S3). Asleep, the laptop draws about 1 W (about a third of the battery per day).
 - **Hibernation:** a swapfile works, but not under `/home`: systemd-logind runs with `ProtectHome=yes`, can't see the file and reports `CanHibernate` as an ENOENT error. Put it at `/swapfile`.
 - **Apps holding `memfd_secret` memory disable hibernation** (`/sys/power/disk` shows `[disabled]`) while they run. Bitwarden desktop does this for its vault key ([bitwarden/clients#21661](https://github.com/bitwarden/clients/issues/21661)); `SECURE_KEY_CONTAINER_BACKEND=mlock` turns it off at the cost of that protection. Tailwind G14 closes such apps right before a timed hibernate instead.
+- **zram swap makes hibernation fail with ENOMEM** (`PM: hibernation: Normal pages needed: … available pages: …`, `Error -12 creating image`): the image must fit in the half of RAM left free, and zram keeps swapped pages in RAM; as the higher-priority swap it also takes what the kernel pushes out while preparing the image. Switch zram off before hibernating (its pages move to the disk swapfile) and back on afterwards.
+- **A failed hibernation can jam the NVIDIA driver** (620.70, `NVreg_UseKernelSuspendNotifiers=1`): every later suspend or hibernate is refused (`NVRM: PM suspend notifier failed: 0x11`, `Failed to put system to sleep … Operation not permitted`) until the driver is reloaded or the laptop restarts. A laptop left with the lid closed then stays awake.
 - systemd's suspend-then-hibernate refuses the whole mode when hibernation is unavailable at the moment of suspending, which is why Tailwind G14 uses its own RTC wake alarm.
 
 ## Keyboard

@@ -16,6 +16,15 @@ P=/proc/driver/nvidia/gpus/$GPU/power
 log() { echo "tailwind-g14-nvidia-reprobe: $*"; }
 [ -e /sys/bus/pci/devices/$GPU ] || { log "dGPU not on the bus (Integrated mode), nothing to do"; exit 0; }
 [ "$(cat /sys/class/firmware-attributes/asus-armoury/attributes/gpu_mux_mode/current_value 2>/dev/null)" = 0 ] && { log "MUX: NVIDIA drives the panel (Ultimate), runtime D3 not wanted"; exit 0; }
+# Wait for udev to load the driver stack for this GPU (usually well under a second),
+# rather than for every device (systemd-udev-settle, ~2.5 s on this laptop). Don't wait
+# when the driver isn't installed or is blacklisted for this boot.
+if modinfo -n nvidia >/dev/null 2>&1 && ! grep -qE '(module_)?blacklist=[^ ]*nvidia' /proc/cmdline; then
+  for _ in $(seq 1 100); do
+    [ -e $DRV/$GPU ] && [ -d /sys/module/nvidia_drm ] && [ -e $P ] && break
+    sleep 0.1
+  done
+fi
 [ -e $DRV/$GPU ] || { log "dGPU not bound to nvidia, nothing to do"; exit 0; }
 grep -q 'Runtime D3 status: *Not supported' $P || { log "RTD3 already: $(grep 'Runtime D3' $P | tr -s ' ')"; exit 0; }
 

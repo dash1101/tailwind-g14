@@ -27,10 +27,20 @@ pub struct Daemon {
     critical_done: AtomicBool,
     /// The user cancelled the pending low-battery hibernate.
     cancel: AtomicBool,
+    /// The hibernation in progress is the low-battery one.
+    hibernating_critical: AtomicBool,
+    /// zram swap switched off for the hibernation: (device, priority), to switch back on.
+    zram_off: Mutex<Vec<(String, i32)>>,
+    /// A hibernation failed and we went back to sleep instead: don't arm another
+    /// hibernate alarm for that sleep, and check that the sleep itself worked.
+    resleeping: AtomicBool,
     rapl: std::sync::Mutex<RaplState>,
     /// Last scan for dGPU users: (when, dGPU address, users). Status polls from the app
     /// and the tray share it.
     gpu_users: std::sync::Mutex<Option<GpuUsersScan>>,
+    /// Until then, a profile switch is taken as automatic (Plasma's power settings switch
+    /// profiles on plug/unplug, at login and on resume) and doesn't end Custom.
+    auto_switch_until: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 /// A scan for dGPU users: when, for which dGPU address, and who.
@@ -60,9 +70,13 @@ impl Daemon {
             alarm: Mutex::new(None),
             hibernating: AtomicBool::new(false),
             critical_done: AtomicBool::new(false),
+            hibernating_critical: AtomicBool::new(false),
+            zram_off: Mutex::new(Vec::new()),
+            resleeping: AtomicBool::new(false),
             cancel: AtomicBool::new(false),
             rapl: std::sync::Mutex::new((None, None)),
             gpu_users: std::sync::Mutex::new(None),
+            auto_switch_until: std::sync::Mutex::new(None),
         }
     }
 
@@ -191,6 +205,10 @@ impl Daemon {
         if self.hibernating.load(Ordering::SeqCst) {
             return; // this sleep *is* the hibernation
         }
+        if self.resleeping.load(Ordering::SeqCst) {
+            eprintln!("tailwind-g14d: sleeping again after a failed hibernation; no hibernate timer this time");
+            return;
+        }
         let mins = self.settings.lock().await.hibernate_after_min;
         if mins == 0 || !hibernate::configured(&self.fs) {
             return; // no point waking up later if the kernel can't resume from disk
@@ -207,7 +225,26 @@ impl Daemon {
 
     /// Back from sleep. Woken by our alarm: hibernate (or sleep again on AC).
     pub async fn after_sleep(&self, login: &LoginProxy<'_>) {
-        self.hibernating.store(false, Ordering::SeqCst);
+        let was_hibernating = self.hibernating.swap(false, Ordering::SeqCst);
+        let critical = self.hibernating_critical.swap(false, Ordering::SeqCst);
+        self.zram_back_on().await;
+        if was_hibernating && !sleep_succeeded("systemd-hibernate.service").await {
+            self.hibernate_failed(login, critical).await;
+            return;
+        }
+        if self.resleeping.swap(false, Ordering::SeqCst) && !sleep_succeeded("systemd-suspend.service").await {
+            // Sleep is refused too (after a failed hibernation the NVIDIA driver can reject
+            // every sleep until it is reloaded). Awake with the lid closed, the battery
+            // runs flat; a clean shutdown is the better outcome.
+            let on_battery = !power::on_ac(&self.fs).ok().flatten().unwrap_or(false);
+            if on_battery && hibernate::lid_closed(&self.fs) {
+                eprintln!("tailwind-g14d: can't sleep or hibernate, on battery with the lid closed: powering off");
+                let _ = login.power_off(false).await;
+            } else {
+                eprintln!("tailwind-g14d: can't sleep or hibernate (a restart usually fixes this)");
+            }
+            return;
+        }
         let Some(at) = self.alarm.lock().await.take() else { return };
         if let Err(e) = hibernate::clear_alarm(&self.fs) {
             eprintln!("tailwind-g14d: clearing wake alarm: {e}");
@@ -223,11 +260,65 @@ impl Daemon {
             }
             return;
         }
-        self.hibernate_now(login, "asleep long enough").await;
+        self.hibernate_now(login, "asleep long enough", false).await;
+    }
+
+    /// The hibernation we asked for didn't happen (logged by systemd-sleep and the kernel).
+    async fn hibernate_failed(&self, login: &LoginProxy<'_>, critical: bool) {
+        let on_battery = !power::on_ac(&self.fs).ok().flatten().unwrap_or(false);
+        if critical && on_battery {
+            eprintln!("tailwind-g14d: hibernation failed with the battery nearly empty: powering off");
+            let _ = login.power_off(false).await;
+            return;
+        }
+        eprintln!("tailwind-g14d: hibernation failed; sleeping again (no hibernate timer this time)");
+        self.resleeping.store(true, Ordering::SeqCst);
+        if let Err(e) = login.suspend(false).await {
+            self.resleeping.store(false, Ordering::SeqCst);
+            eprintln!("tailwind-g14d: suspend: {e}");
+        }
+    }
+
+    /// Move zram swap out of the way for the hibernation image (see `hibernate.rs`), if the
+    /// disk swap has room for what it holds.
+    async fn zram_off(&self) {
+        if self.fs.is_dry_run() {
+            return;
+        }
+        let (size, used) = hibernate::disk_swap_kib(&self.fs);
+        let mut room = size.saturating_sub(used);
+        let mut off = Vec::new();
+        for (dev, prio) in hibernate::zram_swaps(&self.fs) {
+            let data = hibernate::zram_data_kib(&self.fs, &dev);
+            if data + 512 * 1024 > room {
+                eprintln!("tailwind-g14d: keeping {dev} on: its {} MiB don't fit in the disk swap", data / 1024);
+                continue;
+            }
+            let t = std::time::Instant::now();
+            match tokio::process::Command::new("swapoff").arg(&dev).status().await {
+                Ok(s) if s.success() => {
+                    eprintln!("tailwind-g14d: {dev} off for the hibernation ({} MiB moved, {:.1} s)", data / 1024, t.elapsed().as_secs_f32());
+                    room -= data;
+                    off.push((dev, prio));
+                }
+                r => eprintln!("tailwind-g14d: swapoff {dev}: {r:?}"),
+            }
+        }
+        *self.zram_off.lock().await = off;
+    }
+
+    async fn zram_back_on(&self) {
+        let off = std::mem::take(&mut *self.zram_off.lock().await);
+        for (dev, prio) in off {
+            match tokio::process::Command::new("swapon").args(["-p", &prio.to_string(), &dev]).status().await {
+                Ok(s) if s.success() => eprintln!("tailwind-g14d: {dev} back on"),
+                r => eprintln!("tailwind-g14d: swapon {dev}: {r:?}"),
+            }
+        }
     }
 
     /// Close what blocks hibernation, then hibernate. Falls back to sleeping.
-    pub async fn hibernate_now(&self, login: &LoginProxy<'_>, why: &str) {
+    pub async fn hibernate_now(&self, login: &LoginProxy<'_>, why: &str, critical: bool) {
         let fs = Sysfs::with_root(self.fs.path("/")).dry_run(self.fs.is_dry_run());
         let closed = tokio::task::spawn_blocking(move || hibernate::close_blockers(&fs, std::time::Duration::from_secs(8)))
             .await
@@ -241,9 +332,12 @@ impl Daemon {
             return;
         }
         eprintln!("tailwind-g14d: {why}: hibernating");
+        self.zram_off().await;
         self.hibernating.store(true, Ordering::SeqCst);
+        self.hibernating_critical.store(critical, Ordering::SeqCst);
         if let Err(e) = login.hibernate(false).await {
             self.hibernating.store(false, Ordering::SeqCst);
+            self.zram_back_on().await;
             eprintln!("tailwind-g14d: hibernate failed ({e}); sleeping instead");
             let _ = login.suspend(false).await;
         }
@@ -283,7 +377,7 @@ impl Daemon {
                 return;
             }
         }
-        self.hibernate_now(login, &reason).await;
+        self.hibernate_now(login, &reason, true).await;
     }
 
     pub fn cancel_hibernate(&self) {
@@ -339,9 +433,24 @@ impl Daemon {
         eprintln!("tailwind-g14d: {why}: custom profile off{}", if released.is_empty() { String::new() } else { format!(" ({})", released.join(", ")) });
     }
 
+    /// Something is about to switch profiles on its own for the next `secs` (power source
+    /// changed, login, resume): such a switch keeps Custom instead of ending it.
+    pub fn expect_auto_switch(&self, secs: u64) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+        let mut a = self.auto_switch_until.lock().unwrap();
+        *a = Some(a.map_or(until, |t| t.max(until)));
+    }
+
+    fn in_auto_window(&self) -> bool {
+        self.auto_switch_until.lock().unwrap().is_some_and(|t| std::time::Instant::now() < t)
+    }
+
     /// power-profiles-daemon switched profile (our own request, Fn+F5, the Plasma battery
-    /// applet...). A switch away from Custom's base ends Custom; returns whether it did.
-    pub async fn profile_changed(&self, ppd_profile: &str) -> bool {
+    /// applet, Plasma's automatic per-power-source profile...). A switch away from Custom's
+    /// base ends Custom, except right after plugging in/unplugging, login or resume: that
+    /// is Plasma's automatic switch, and Custom switches back to its base instead.
+    /// Returns whether Custom ended.
+    pub async fn profile_changed(&self, conn: &Connection, ppd_profile: &str) -> bool {
         let base = {
             let s = self.settings.lock().await;
             if !s.custom_active {
@@ -351,6 +460,15 @@ impl Daemon {
         };
         if tailwind_ipc::platform_name(ppd_profile) == Some(base.as_str()) {
             return false;
+        }
+        if self.in_auto_window() {
+            match ppd::switch(conn, &self.fs, &base).await {
+                Ok(()) => {
+                    eprintln!("tailwind-g14d: automatic switch to {ppd_profile}: keeping Custom (back on {base})");
+                    return false;
+                }
+                Err(e) => eprintln!("tailwind-g14d: keeping Custom after an automatic switch failed: {e}"),
+            }
         }
         self.end_custom(&format!("profile changed to {ppd_profile}")).await;
         true
@@ -414,6 +532,21 @@ impl Daemon {
                 .unwrap_or_default(),
             hw,
         }
+    }
+}
+
+/// The last run of a systemd sleep unit succeeded (`Result=success`). Unknown counts as
+/// success, so a missing systemctl never triggers a fallback.
+async fn sleep_succeeded(unit: &str) -> bool {
+    match tokio::process::Command::new("systemctl").args(["show", "-p", "Result", "--value", unit]).output().await {
+        Ok(o) => {
+            let r = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if r != "success" && !r.is_empty() {
+                eprintln!("tailwind-g14d: {unit}: {r}");
+            }
+            r == "success" || r.is_empty()
+        }
+        Err(_) => true,
     }
 }
 

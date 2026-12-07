@@ -8,6 +8,13 @@
 //!     secretmem, so their secrets never reach the disk image), then hibernates; on AC it
 //!     goes back to sleep instead;
 //!   - battery nearly empty while awake: the same close-then-hibernate.
+//!
+//! Hibernation fails with ENOMEM when the kernel can't free half of RAM for the image.
+//! zram swap makes that likely: what it holds stays in RAM, and as the higher-priority
+//! swap it soaks up what the kernel pushes out while preparing the image. So zram is
+//! switched off (its pages move to the disk swapfile) for the hibernation and back on
+//! afterwards. A failed hibernation can also leave the NVIDIA driver refusing every
+//! later sleep; the daemon checks the result and falls back (see `service.rs`).
 
 use tailwind_hw::Sysfs;
 use std::{thread::sleep, time::Duration};
@@ -101,8 +108,62 @@ pub fn close_blockers(fs: &Sysfs, grace: Duration) -> Vec<String> {
     names
 }
 
+/// zram swap devices in use, with their priorities, from /proc/swaps.
+pub fn zram_swaps(fs: &Sysfs) -> Vec<(String, i32)> {
+    fs.read_opt("/proc/swaps").ok().flatten().map(|t| parse_zram_swaps(&t)).unwrap_or_default()
+}
+
+fn parse_zram_swaps(text: &str) -> Vec<(String, i32)> {
+    text.lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let (dev, prio) = (f.first()?, f.get(4)?.parse().ok()?);
+            dev.starts_with("/dev/zram").then(|| (dev.to_string(), prio))
+        })
+        .collect()
+}
+
+/// Disk swap (not zram) that is active, in KiB: (size, used).
+pub fn disk_swap_kib(fs: &Sysfs) -> (u64, u64) {
+    let text = fs.read_opt("/proc/swaps").ok().flatten().unwrap_or_default();
+    text.lines().skip(1).fold((0, 0), |(s, u), l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        match (f.first(), f.get(2).and_then(|v| v.parse::<u64>().ok()), f.get(3).and_then(|v| v.parse::<u64>().ok())) {
+            (Some(d), Some(size), Some(used)) if !d.starts_with("/dev/zram") => (s + size, u + used),
+            _ => (s, u),
+        }
+    })
+}
+
+/// KiB of data a zram device holds (uncompressed), from its mm_stat.
+pub fn zram_data_kib(fs: &Sysfs, dev: &str) -> u64 {
+    let name = dev.trim_start_matches("/dev/");
+    fs.read_opt(format!("/sys/block/{name}/mm_stat"))
+        .ok()
+        .flatten()
+        .and_then(|t| t.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()))
+        .map_or(0, |b| b / 1024)
+}
+
+/// The lid is closed (nobody is using the laptop).
+pub fn lid_closed(fs: &Sysfs) -> bool {
+    fs.list("/proc/acpi/button/lid").unwrap_or_default().iter().any(|l| {
+        fs.read_opt(format!("/proc/acpi/button/lid/{l}/state")).ok().flatten().is_some_and(|s| s.contains("closed"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn zram_swaps_are_found_with_priority() {
+        let t = "Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n\
+                 /swapfile                               file\t\t16777212\t512\t\t-1\n\
+                 /dev/zram0                              partition\t11920380\t2616\t\t100\n";
+        assert_eq!(super::parse_zram_swaps(t), vec![("/dev/zram0".to_string(), 100)]);
+        assert!(super::parse_zram_swaps("Filename Type Size Used Priority\n").is_empty());
+    }
+
     use super::*;
     use std::{fs, os::unix::fs::symlink};
 

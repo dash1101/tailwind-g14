@@ -13,16 +13,33 @@ Kirigami.ApplicationWindow {
     minimumHeight: Kirigami.Units.gridUnit * 24
 
     property int tab: 0
+    // Unapplied Performance edits, kept while the page is swapped out for another tab.
+    property var perfDraft: null
     readonly property var pages: [overviewPage, graphicsPage, performancePage, systemPage]
     onTabChanged: pageStack.replace(pages[tab])
     pageStack.initialPage: overviewPage
     pageStack.globalToolBar.style: Kirigami.ApplicationHeaderStyle.None
+    // One page at a time (the tabs replace it): no sideways touchpad scrolling of the page row.
+    pageStack.interactive: false
 
     // Poll only while the window is shown.
     Binding {
         target: Backend
         property: "active"
         value: root.visible
+    }
+
+    // Pages scroll only up and down. Kirigami sizes a page's scroll area to its content's
+    // natural width, and the desktop style's wheel handler scrolls sideways whenever that is
+    // wider than the window (even on a vertical-only page); pin it to the window width.
+    Connections {
+        target: root.pageStack
+        function onCurrentItemChanged() {
+            const p = root.pageStack.currentItem
+            Qt.callLater(() => {
+                if (p && p.flickable) p.flickable.contentWidth = Qt.binding(() => p.flickable.width)
+            })
+        }
     }
 
     Connections {
@@ -72,6 +89,6 @@ Kirigami.ApplicationWindow {
 
     Component { id: overviewPage; OverviewPage {} }
     Component { id: graphicsPage; GraphicsPage {} }
-    Component { id: performancePage; PerformancePage {} }
+    Component { id: performancePage; PerformancePage { store: root } }
     Component { id: systemPage; SystemPage {} }
 }

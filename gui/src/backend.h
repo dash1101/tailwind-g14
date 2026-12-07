@@ -94,6 +94,7 @@ class Backend : public QObject
     Q_PROPERTY(QStringList hibernateBlockers MEMBER m_hibernateBlockers NOTIFY changed)
     // touchpad gestures (tray + KWin plugin)
     Q_PROPERTY(int gestureStep MEMBER m_gestureStep NOTIFY changed)
+    Q_PROPERTY(int gestureSpeed MEMBER m_gestureSpeed NOTIFY changed)
     Q_PROPERTY(bool gestureSwipe MEMBER m_gestureSwipe NOTIFY changed)
     Q_PROPERTY(bool gestureTap MEMBER m_gestureTap NOTIFY changed)
     // speaker sound profiles (tray + PipeWire filter)
@@ -124,6 +125,7 @@ public:
     Q_INVOKABLE void setAura(const QVariantMap &effect);
     Q_INVOKABLE void setHibernate(int afterMinutes, bool onAc);
     Q_INVOKABLE void setGestures(int step, bool swipe, bool tap);
+    Q_INVOKABLE void setGestureSpeed(int speed);
     Q_INVOKABLE void setFaceOptions(bool enabled, double certainty, bool saveFailed);
     Q_INVOKABLE void setFacePlace(const QString &place, bool enabled);
     Q_INVOKABLE void addFace(const QString &label);
@@ -186,6 +188,7 @@ private:
     QVariantMap m_face;
     bool m_faceBusy = false;
     int m_gestureStep = 5;
+    int m_gestureSpeed = 2;
     bool m_gestureSwipe = true, m_gestureTap = true;
     bool m_soundAvailable = false, m_soundHeadphones = false, m_onHeadphones = false;
     QString m_soundProfile;

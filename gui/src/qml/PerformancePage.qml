@@ -11,10 +11,16 @@ Kirigami.ScrollablePage {
     id: page
     title: "Performance"
 
-    // Deep copy of Backend.custom being edited.
+    // Deep copy of Backend.custom being edited. Unapplied edits survive switching tabs:
+    // the window keeps them in `store.perfDraft`.
+    property var store: null
     property var draft: clone(Backend.custom)
-    readonly property bool dirty: JSON.stringify(normalize(draft)) !== JSON.stringify(normalize(Backend.custom))
+    Component.onCompleted: if (store && store.perfDraft) draft = clone(store.perfDraft)
+    readonly property bool dirty: isDirty(draft)
     property string fan: "cpu"
+
+    function isDirty(d) { return JSON.stringify(normalize(d)) !== JSON.stringify(normalize(Backend.custom)) }
+    onDraftChanged: if (store) store.perfDraft = isDirty(draft) ? draft : null
 
     function clone(o) { return JSON.parse(JSON.stringify(o || {})) }
     function normalize(o) {
@@ -26,6 +32,24 @@ Kirigami.ScrollablePage {
     function setField(key, value) {
         let d = clone(draft)
         d[key] = value
+        draft = d
+    }
+
+    // Power limits keep PL1 <= PL2 <= PL3: raising one pushes the ones above it up, lowering
+    // one pushes the ones below it down (a limit on Default counts as its default value).
+    function setLimit(key, value) {
+        const order = ["pl1", "pl2", "pl3"]
+        let d = clone(draft)
+        d[key] = value
+        const i = order.indexOf(key)
+        if (i >= 0) {
+            const has = k => (Backend.limitRanges[k] || {}).max > 0
+            const val = k => (d[k] !== null && d[k] !== undefined) ? d[k] : (Backend.limitRanges[k] || {}).default
+            for (let j = i + 1; j < order.length; ++j)
+                if (has(order[j]) && val(order[j]) < val(order[j - 1])) d[order[j]] = val(order[j - 1])
+            for (let j = i - 1; j >= 0; --j)
+                if (has(order[j]) && val(order[j]) > val(order[j + 1])) d[order[j]] = val(order[j + 1])
+        }
         draft = d
     }
 
@@ -84,7 +108,7 @@ Kirigami.ScrollablePage {
             QQC2.CheckBox {
                 text: "Default"
                 checked: row.isDefault
-                onToggled: page.setField(row.key, checked ? null : row.range.current)
+                onToggled: checked ? page.setField(row.key, null) : page.setLimit(row.key, row.range.current)
             }
         }
         RowLayout {
@@ -98,7 +122,7 @@ Kirigami.ScrollablePage {
                 stepSize: 1
                 snapMode: QQC2.Slider.SnapAlways
                 value: row.isDefault ? row.range.default : Math.min(page.draft[row.key], row.range.max)
-                onMoved: page.setField(row.key, Math.round(value))
+                onMoved: page.setLimit(row.key, Math.round(value))
             }
             QQC2.Label {
                 text: (row.isDefault ? row.range.default : page.draft[row.key]) + " " + row.unit
@@ -155,6 +179,13 @@ Kirigami.ScrollablePage {
             LimitRow { key: "pl1"; label: "Sustained"; hint: "PL1 · what the CPU can draw indefinitely" }
             LimitRow { key: "pl2"; label: "Boost"; hint: "PL2 · short bursts, about a minute" }
             LimitRow { key: "pl3"; label: "Peak"; hint: "PL3 · the first few seconds" }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                opacity: 0.7
+                text: "Sustained ≤ Boost ≤ Peak: moving one past another moves that one along."
+            }
             LimitRow { key: "nv_temp_target"; label: "NVIDIA temp target"; hint: "the GPU slows down above this"; unit: "°C" }
             QQC2.Label {
                 Layout.fillWidth: true
@@ -204,19 +235,46 @@ Kirigami.ScrollablePage {
                 QQC2.Button { text: "Cool"; onClicked: page.setField("fan_" + page.fan, page.presets.cool) }
                 QQC2.Button { text: "Full speed"; onClicked: page.setField("fan_" + page.fan, page.presets.max) }
             }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                QQC2.Button {
+                    readonly property string other: page.fan === "cpu" ? "gpu" : "cpu"
+                    text: page.fan === "cpu" ? "Copy to GPU fan" : "Copy to CPU fan"
+                    icon.name: "edit-copy"
+                    onClicked: page.setField("fan_" + other, page.clone(page.curveFor(page.fan)))
+                }
+            }
             QQC2.Label {
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 font: Kirigami.Theme.smallFont
                 opacity: 0.7
-                text: (page.draft["fan_" + page.fan] ? "Your curve. " : "Built-in curve of the current profile. ")
-                    + "Drag the points. For safety the fan always runs at least 45 % from 85 °C and 60 % at the last point."
+                text: (page.fan === "cpu" ? "CPU fan: " : "GPU fan: ")
+                    + (page.draft["fan_" + page.fan] ? "your curve. " : "built-in curve of the current profile. ")
+                    + "Each fan has its own curve. Drag the points. For safety the fan always runs at least 45 % from 85 °C and 60 % at the last point."
             }
         }
 
+    }
+
+    // Always visible, so edits never sit unapplied at the bottom of the page.
+    footer: QQC2.ToolBar {
         RowLayout {
-            Layout.fillWidth: true
-            Item { Layout.fillWidth: true }
+            anchors.fill: parent
+            Kirigami.Icon {
+                visible: page.dirty
+                source: "document-edit"
+                implicitWidth: Kirigami.Units.iconSizes.small
+                implicitHeight: implicitWidth
+            }
+            QQC2.Label {
+                text: page.dirty ? "Unsaved changes" : (Backend.customActive ? "Custom is active" : "")
+                opacity: page.dirty ? 1 : 0.7
+                font.bold: page.dirty
+                Layout.fillWidth: true
+                elide: Text.ElideRight
+            }
             QQC2.Button {
                 text: "Revert"
                 icon.name: "edit-undo"

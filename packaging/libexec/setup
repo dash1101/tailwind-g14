@@ -4,7 +4,7 @@
 # undone. Run through the CLI:  sudo tailwind-g14 setup [options] [steps]
 set -uo pipefail
 
-VERSION=0.1.1
+VERSION=0.1.2
 SHARE=/usr/share/tailwind-g14
 STATE=/var/lib/tailwind-g14
 BACKUP=$STATE/setup-backup

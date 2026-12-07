@@ -9,7 +9,12 @@ import org.kde.kirigami as Kirigami
 // pushed along), at least 45 % from 85 °C and 60 % at the last point.
 Item {
     id: ed
+    // The curve to show (bound by the page; never assigned here, so switching fans,
+    // Revert and saved changes always show up). A drag works on dragPoints and reports
+    // the result through edited().
     property var points: []
+    property var dragPoints: null
+    readonly property var shown: dragPoints || points
     property real currentTemp: -1
     property bool editable: true
     signal edited(var points)
@@ -37,7 +42,7 @@ Item {
     function pct(p) { return Math.round(p / 2.55) }
 
     function move(i, t, p) {
-        let pts = points.map(a => a.slice())
+        let pts = shown.map(a => a.slice())
         const n = pts.length
         const lo = i > 0 ? pts[i - 1][0] + 1 : tMin
         const hi = i < n - 1 ? pts[i + 1][0] - 1 : tMax
@@ -49,10 +54,10 @@ Item {
         pts[i] = [t, p]
         for (let j = i + 1; j < n; ++j) pts[j][1] = Math.max(pts[j][1], p)
         for (let j = i - 1; j >= 0; --j) pts[j][1] = Math.min(pts[j][1], p)
-        points = pts
+        dragPoints = pts
     }
 
-    onPointsChanged: canvas.requestPaint()
+    onShownChanged: canvas.requestPaint()
     onCurrentTempChanged: canvas.requestPaint()
     onWidthChanged: canvas.requestPaint()
     onHeightChanged: canvas.requestPaint()
@@ -85,12 +90,12 @@ Item {
             // hot zone
             ctx.fillStyle = Qt.rgba(Kirigami.Theme.negativeTextColor.r, Kirigami.Theme.negativeTextColor.g, Kirigami.Theme.negativeTextColor.b, 0.07)
             ctx.fillRect(ed.px(ed.hotC), ed.padT, ed.px(ed.tMax) - ed.px(ed.hotC), ed.plotH)
-            if (ed.points.length !== 8) return
+            if (ed.shown.length !== 8) return
             // curve: flat before the first point and after the last
             ctx.beginPath()
-            ctx.moveTo(ed.padL, ed.py(ed.points[0][1]))
-            for (const pt of ed.points) ctx.lineTo(ed.px(pt[0]), ed.py(pt[1]))
-            ctx.lineTo(ed.padL + ed.plotW, ed.py(ed.points[7][1]))
+            ctx.moveTo(ed.padL, ed.py(ed.shown[0][1]))
+            for (const pt of ed.shown) ctx.lineTo(ed.px(pt[0]), ed.py(pt[1]))
+            ctx.lineTo(ed.padL + ed.plotW, ed.py(ed.shown[7][1]))
             ctx.strokeStyle = hl
             ctx.lineWidth = 2
             ctx.stroke()
@@ -112,11 +117,11 @@ Item {
     }
 
     Repeater {
-        model: ed.points.length === 8 ? 8 : 0
+        model: ed.shown.length === 8 ? 8 : 0
         delegate: Rectangle {
             id: handle
             required property int index
-            readonly property var pt: ed.points[index] || [0, 0]
+            readonly property var pt: ed.shown[index] || [0, 0]
             width: Kirigami.Units.gridUnit * 0.8
             height: width
             radius: width / 2
@@ -141,7 +146,11 @@ Item {
                     const p = mapToItem(ed, mouse.x, mouse.y)
                     ed.move(handle.index, ed.tAt(p.x), ed.pAt(p.y))
                 }
-                onReleased: ed.edited(ed.points)
+                onReleased: {
+                    if (ed.dragPoints) ed.edited(ed.dragPoints)
+                    ed.dragPoints = null
+                }
+                onCanceled: ed.dragPoints = null
             }
         }
     }

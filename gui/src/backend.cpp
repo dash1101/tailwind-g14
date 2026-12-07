@@ -144,6 +144,10 @@ void Backend::refresh()
         m_gestureTap = a.value(2).toBool();
         Q_EMIT changed();
     }, [](const QString &) {});
+    call(QDBusMessage::createMethodCall(SES_SVC, SES_PATH, SES_IF, u"GetGestureSpeed"_s), false, [this](const QDBusMessage &r) {
+        m_gestureSpeed = int(r.arguments().value(0).toUInt());
+        Q_EMIT changed();
+    }, [](const QString &) {});
     call(
         QDBusMessage::createMethodCall(SES_SVC, SES_PATH, SES_IF, u"GetRefresh"_s), false,
         [this](const QDBusMessage &r) {
@@ -409,6 +413,13 @@ void Backend::setGestures(int step, bool swipe, bool tap)
     m_gestureTap = tap;
     Q_EMIT changed();
     call(QDBusMessage::createMethodCall(SES_SVC, SES_PATH, SES_IF, u"SetGestures"_s) << uint(step) << swipe << tap, false);
+}
+
+void Backend::setGestureSpeed(int speed)
+{
+    m_gestureSpeed = speed;
+    Q_EMIT changed();
+    call(QDBusMessage::createMethodCall(SES_SVC, SES_PATH, SES_IF, u"SetGestureSpeed"_s) << uint(speed), false);
 }
 
 void Backend::setGpuMode(const QString &mode)
