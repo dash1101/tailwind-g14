@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use tailwind_hw::{armoury::Attr, gpu::Mux, power, Snapshot, Sysfs};
-use tailwind_ipc::{GpuMode, Status};
+use tailwind_ipc::{GpuMode, SecureBoot, Status};
 use std::{process::ExitCode, thread, time::Duration};
 
 /// Control and inspect the ASUS ROG Zephyrus G14.
@@ -36,6 +36,17 @@ enum Cmd {
         #[arg(long, value_name = "on|off", value_parser = parse_on_off)]
         eco_on_battery: Option<bool>,
     },
+    /// Show or switch Game mode (full Secure Boot, for anti-cheat that requires it; no
+    /// hibernation) and Hibernation mode (Secure Boot stays on in the BIOS, hibernation
+    /// works). Switches at the next restart; `--sleep-shutdown` sets how long the laptop
+    /// sleeps on battery in Game mode before shutting down cleanly.
+    Mode {
+        #[arg(value_parser = ["game", "hibernation"])]
+        mode: Option<String>,
+        /// Minutes asleep on battery before shutting down in Game mode (0 = never)
+        #[arg(long, value_name = "MINUTES")]
+        sleep_shutdown: Option<u32>,
+    },
     /// Average the battery's power draw over a period (run on battery)
     Measure {
         /// Seconds to measure
@@ -68,6 +79,13 @@ fn main() -> ExitCode {
             eprintln!("tailwind-g14: cannot run {setup}: {err}");
             ExitCode::FAILURE
         }
+        Cmd::Mode { mode, sleep_shutdown } => match boot_mode(mode, sleep_shutdown) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("tailwind-g14: {e}");
+                ExitCode::FAILURE
+            }
+        },
         Cmd::Gpu { mode, eco_on_battery } => match gpu(mode, eco_on_battery) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -91,6 +109,65 @@ trait Control {
     fn get_status(&self) -> zbus::Result<String>;
     fn set_gpu_mode(&self, mode: &str) -> zbus::Result<()>;
     fn set_eco_on_battery(&self, enabled: bool) -> zbus::Result<()>;
+    fn set_secure_boot_mode(&self, mode: &str) -> zbus::Result<String>;
+    fn set_shutdown_after(&self, after_min: u32) -> zbus::Result<()>;
+}
+
+/// How to confirm a switch in shim's MokManager at the next restart.
+pub const CONFIRM_STEPS: &str = "Restart now. A blue screen appears before Linux starts:
+  1. Press any key within 10 seconds (missed it? restart again).
+  2. Choose \"Change Secure Boot state\".
+  3. Each time it asks for a character of the password, type 1 and press Enter.
+  4. Choose \"Yes\", then \"Reboot\".";
+
+fn boot_mode(mode: Option<String>, sleep_shutdown: Option<u32>) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let conn = zbus::Connection::system().await.map_err(|e| e.to_string())?;
+        let ctl = ControlProxy::new(&conn).await.map_err(|e| e.to_string())?;
+        let failed = |e: zbus::Error| match e {
+            zbus::Error::MethodError(_, Some(m), _) => m,
+            e => format!("{e}\n(is tailwind-g14d running? systemctl status tailwind-g14d)"),
+        };
+        if let Some(min) = sleep_shutdown {
+            ctl.set_shutdown_after(min).await.map_err(failed)?;
+        }
+        let requested = match &mode {
+            Some(m) => Some(ctl.set_secure_boot_mode(m).await.map_err(failed)?),
+            None => None,
+        };
+        let s = Status::from_json(&ctl.get_status().await.map_err(failed)?).map_err(|e| e.to_string())?;
+        let Some(sb) = s.secure_boot else {
+            println!("mode       - (not booted with UEFI)");
+            return Ok(());
+        };
+        if !sb.firmware {
+            println!("mode       Secure Boot is off in the BIOS: hibernation works, Secure Boot games refuse to start");
+        } else {
+            println!("mode       {}", SecureBoot::mode_name(sb.validation));
+        }
+        println!("hibernate  {}", if s.hibernate_locked { "locked (the kernel refuses in Game mode)" } else { "available" });
+        if s.hibernate_locked {
+            let m = s.settings.shutdown_after_min;
+            println!("asleep     {}", if m == 0 { "stays asleep on battery".into() } else { format!("shuts down after {} on battery", hm(m)) });
+            println!("battery    shuts down at 6 %, after a 60 s warning");
+        }
+        if let Some(r) = requested {
+            println!("\n{r}.");
+        }
+        if let Some(v) = sb.pending {
+            println!("\nSwitching to {} at the next restart.\n{CONFIRM_STEPS}", SecureBoot::mode_name(v));
+        }
+        Ok(())
+    })
+}
+
+fn hm(min: u32) -> String {
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
+        (h, m) => format!("{h} h {m} min"),
+    }
 }
 
 fn gpu(mode: Option<GpuMode>, eco_on_battery: Option<bool>) -> Result<(), String> {

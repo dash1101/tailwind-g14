@@ -12,6 +12,8 @@ pub trait Control {
     #[zbus(signal)]
     fn hibernate_warning(&self, seconds: u32, reason: String, closing: Vec<String>) -> zbus::Result<()>;
     #[zbus(signal)]
+    fn shutdown_warning(&self, seconds: u32, reason: String) -> zbus::Result<()>;
+    #[zbus(signal)]
     fn changed(&self) -> zbus::Result<()>;
 }
 

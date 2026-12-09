@@ -180,6 +180,18 @@ void Backend::parseStatus(const QString &json)
     m_hibernateAfter = settings[u"hibernate_after_min"].toInt();
     m_hibernateOnAc = settings[u"hibernate_on_ac"].toBool();
     m_hibernateConfigured = s[u"hibernate_configured"].toBool();
+    m_hibernateLocked = s[u"hibernate_locked"].toBool();
+    m_shutdownAfter = settings[u"shutdown_after_min"].toInt();
+    const QJsonValue sb = s[u"secure_boot"];
+    const auto modeName = [](bool validation) { return validation ? u"game"_s : u"hibernation"_s; };
+    if (!sb.isObject()) {
+        m_bootMode.clear();
+        m_bootModePending.clear();
+    } else {
+        const QJsonObject o = sb.toObject();
+        m_bootMode = !o[u"firmware"].toBool() ? u"off"_s : modeName(o[u"validation"].toBool());
+        m_bootModePending = o[u"pending"].isBool() ? modeName(o[u"pending"].toBool()) : QString();
+    }
     m_notices.clear();
     for (const auto &n : s[u"notices"].toArray())
         m_notices << n.toString();
@@ -342,6 +354,33 @@ void Backend::setHibernate(int afterMinutes, bool onAc)
     m_hibernateOnAc = onAc;
     Q_EMIT changed();
     call(g14(u"SetHibernate"_s) << uint(afterMinutes) << onAc, true, [this](const QDBusMessage &) { refresh(); });
+}
+
+void Backend::setShutdownAfter(int afterMinutes)
+{
+    m_shutdownAfter = afterMinutes;
+    Q_EMIT changed();
+    call(g14(u"SetShutdownAfter"_s) << uint(afterMinutes), true, [this](const QDBusMessage &) { refresh(); });
+}
+
+void Backend::setBootMode(const QString &mode)
+{
+    m_bootModeBusy = true;
+    Q_EMIT changed();
+    // asks for the admin password: allow time to type it
+    call(
+        g14(u"SetSecureBootMode"_s) << mode, true,
+        [this](const QDBusMessage &) {
+            m_bootModeBusy = false;
+            refresh();
+        },
+        [this](const QString &e) {
+            m_bootModeBusy = false;
+            Q_EMIT changed();
+            if (!e.contains(u"not authorized"_s))
+                Q_EMIT error(e);
+        },
+        180000);
 }
 
 void Backend::setSound(const QString &profile, const QVariantList &custom, bool headphones)

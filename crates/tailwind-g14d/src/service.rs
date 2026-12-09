@@ -21,6 +21,8 @@ pub struct Daemon {
     settings: Mutex<Settings>,
     /// Wake alarm set for the current sleep (epoch seconds).
     alarm: Mutex<Option<i64>>,
+    /// The wake alarm leads to a clean shutdown (hibernation locked), not a hibernation.
+    alarm_shutdown: AtomicBool,
     /// The sleep in progress is our own hibernate.
     hibernating: AtomicBool,
     /// Low-battery hibernate already tried for this discharge.
@@ -68,6 +70,7 @@ impl Daemon {
             settings_path,
             settings: Mutex::new(settings),
             alarm: Mutex::new(None),
+            alarm_shutdown: AtomicBool::new(false),
             hibernating: AtomicBool::new(false),
             critical_done: AtomicBool::new(false),
             hibernating_critical: AtomicBool::new(false),
@@ -209,15 +212,20 @@ impl Daemon {
             eprintln!("tailwind-g14d: sleeping again after a failed hibernation; no hibernate timer this time");
             return;
         }
-        let mins = self.settings.lock().await.hibernate_after_min;
-        if mins == 0 || !hibernate::configured(&self.fs) {
+        let locked = hibernate::locked_down(&self.fs);
+        let (mins, what) = {
+            let s = self.settings.lock().await;
+            if locked { (s.shutdown_after_min, "shut down") } else { (s.hibernate_after_min, "hibernate") }
+        };
+        if mins == 0 || (!locked && !hibernate::configured(&self.fs)) {
             return; // no point waking up later if the kernel can't resume from disk
         }
         let at = hibernate::now() + i64::from(mins) * 60;
         match hibernate::set_alarm(&self.fs, at) {
             Ok(()) => {
                 *self.alarm.lock().await = Some(at);
-                eprintln!("tailwind-g14d: sleeping; will hibernate after {mins} min if still asleep");
+                self.alarm_shutdown.store(locked, Ordering::SeqCst);
+                eprintln!("tailwind-g14d: sleeping; will {what} after {mins} min if still asleep on battery");
             }
             Err(e) => eprintln!("tailwind-g14d: wake alarm: {e}"),
         }
@@ -253,6 +261,15 @@ impl Daemon {
             return; // woken by the user
         }
         let on_ac = power::on_ac(&self.fs).ok().flatten().unwrap_or(false);
+        if self.alarm_shutdown.swap(false, Ordering::SeqCst) {
+            if on_ac {
+                eprintln!("tailwind-g14d: shutdown timer reached on AC power: back to sleep");
+                let _ = login.suspend(false).await;
+            } else {
+                self.shutdown_after_sleep(login).await;
+            }
+            return;
+        }
         if on_ac && !self.settings.lock().await.hibernate_on_ac {
             eprintln!("tailwind-g14d: hibernate timer reached on AC power: back to sleep");
             if let Err(e) = login.suspend(false).await {
@@ -261,6 +278,33 @@ impl Daemon {
             return;
         }
         self.hibernate_now(login, "asleep long enough", false).await;
+    }
+
+    /// Asleep long enough on battery with hibernation locked: shut down cleanly, Tailwind's
+    /// stand-in for hibernating. Not while something important runs (package installs,
+    /// virtual machines, apps that asked logind not to be interrupted): then back to sleep,
+    /// and the timer starts again.
+    async fn shutdown_after_sleep(&self, login: &LoginProxy<'_>) {
+        let mut busy = hibernate::busy_programs(&self.fs);
+        busy.extend(app_inhibitors(login).await);
+        if !busy.is_empty() {
+            eprintln!("tailwind-g14d: asleep long enough, but {} running: back to sleep", busy.join(", "));
+            let _ = login.suspend(false).await;
+            return;
+        }
+        self.power_off(login, "asleep long enough on battery").await;
+    }
+
+    /// Save the desktop session (Plasma reopens its apps at the next login), then power off.
+    pub async fn power_off(&self, login: &LoginProxy<'_>, why: &str) {
+        eprintln!("tailwind-g14d: {why}: shutting down");
+        if self.fs.is_dry_run() {
+            return;
+        }
+        save_desktop_sessions().await;
+        if let Err(e) = login.power_off(false).await {
+            eprintln!("tailwind-g14d: power off: {e}");
+        }
     }
 
     /// The hibernation we asked for didn't happen (logged by systemd-sleep and the kernel).
@@ -356,10 +400,32 @@ impl Daemon {
             self.critical_done.store(false, Ordering::SeqCst);
             return;
         };
-        if self.settings.lock().await.hibernate_after_min == 0 || self.critical_done.swap(true, Ordering::SeqCst) {
+        let locked = hibernate::locked_down(&self.fs);
+        // Locked (Game mode): always shut down cleanly rather than run flat.
+        if (!locked && self.settings.lock().await.hibernate_after_min == 0) || self.critical_done.swap(true, Ordering::SeqCst) {
             return;
         }
         self.cancel.store(false, Ordering::SeqCst);
+        if locked {
+            let reason = format!("Battery at {pct} %");
+            eprintln!("tailwind-g14d: {reason}: shutting down in {} s unless plugged in or cancelled", hibernate::WARNING_SECS);
+            if let Ok(i) = conn.object_server().interface::<_, Control>(tailwind_ipc::PATH).await {
+                Control::shutdown_warning(i.signal_emitter(), hibernate::WARNING_SECS, &reason).await.ok();
+            }
+            for _ in 0..hibernate::WARNING_SECS {
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                if self.cancel.load(Ordering::SeqCst) {
+                    eprintln!("tailwind-g14d: low-battery shutdown cancelled");
+                    return;
+                }
+                if low(&self.fs).is_none() {
+                    eprintln!("tailwind-g14d: plugged in; not shutting down");
+                    return;
+                }
+            }
+            self.power_off(login, &reason).await;
+            return;
+        }
         let closing: Vec<String> = hibernate::blockers(&self.fs).into_iter().map(|(_, n)| n).collect();
         let reason = format!("Battery at {pct} %");
         eprintln!("tailwind-g14d: {reason}: hibernating in {} s unless plugged in or cancelled", hibernate::WARNING_SECS);
@@ -393,6 +459,13 @@ impl Daemon {
             s.hibernate_on_ac = on_ac;
         })
         .await
+    }
+
+    pub async fn set_shutdown_after(&self, after_min: u32) -> fdo::Result<()> {
+        if after_min > 24 * 60 {
+            return Err(fdo::Error::InvalidArgs("at most 24 hours".into()));
+        }
+        self.update(&format!("shut down after sleeping {after_min} min (hibernation locked)"), |s| s.shutdown_after_min = after_min).await
     }
 
     /// Every 10 s: re-send SMU power limits if Custom uses any (the firmware can drop them).
@@ -522,6 +595,8 @@ impl Daemon {
             low_power_limits: crate::smu::available(&self.fs),
             hibernate_configured: self.fs.read_opt("/sys/power/resume").ok().flatten().is_some_and(|r| r != "0:0"),
             hibernate_blockers: hibernate::blockers(&self.fs).into_iter().map(|(_, n)| n).collect(),
+            hibernate_locked: hibernate::locked_down(&self.fs),
+            secure_boot: crate::secureboot::state(&self.fs),
             package_w: self.package_w(),
             notices: self
                 .fs
@@ -787,6 +862,50 @@ impl Control {
         Ok(())
     }
 
+    /// While hibernation is locked: minutes asleep on battery before a clean shutdown (0 = never).
+    async fn set_shutdown_after(
+        &self,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] c: &Connection,
+        #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+        after_min: u32,
+    ) -> fdo::Result<()> {
+        authorize(c, &h).await?;
+        self.0.set_shutdown_after(after_min).await?;
+        Self::changed(&e).await.ok();
+        Ok(())
+    }
+
+    /// "game" or "hibernation", at the next restart (confirmed in shim's MokManager); the
+    /// mode already in effect cancels a pending switch. Always asks for the admin password.
+    /// Returns what will happen, for the user.
+    async fn set_secure_boot_mode(
+        &self,
+        #[zbus(header)] h: Header<'_>,
+        #[zbus(connection)] c: &Connection,
+        #[zbus(signal_emitter)] e: SignalEmitter<'_>,
+        mode: &str,
+    ) -> fdo::Result<String> {
+        let validation = match mode {
+            "game" => true,
+            "hibernation" => false,
+            m => return Err(fdo::Error::InvalidArgs(format!("unknown mode {m:?} (game or hibernation)"))),
+        };
+        crate::polkit::authorize_action(c, &h, tailwind_ipc::POLKIT_ACTION_SECURE_BOOT).await?;
+        let r = crate::secureboot::request(&self.0.fs, validation).await.map_err(fdo::Error::Failed);
+        match &r {
+            Ok(m) => eprintln!("tailwind-g14d: Secure Boot mode: {m}"),
+            Err(err) => eprintln!("tailwind-g14d: Secure Boot mode: {err}"),
+        }
+        Self::changed(&e).await.ok();
+        r
+    }
+
+    /// The machine will shut down in `seconds` (battery nearly empty, hibernation locked)
+    /// unless cancelled with `CancelHibernate`.
+    #[zbus(signal)]
+    pub async fn shutdown_warning(e: &SignalEmitter<'_>, seconds: u32, reason: &str) -> zbus::Result<()>;
+
     /// The machine will hibernate in `seconds` unless cancelled; `closing`: programs
     /// that will be closed first.
     #[zbus(signal)]
@@ -810,4 +929,54 @@ impl Control {
     /// Emitted after any change; clients call GetStatus again.
     #[zbus(signal)]
     pub async fn changed(e: &SignalEmitter<'_>) -> zbus::Result<()>;
+}
+
+/// Apps holding a logind "block" inhibitor for sleep or shutdown (a download, a call, an
+/// install): they asked not to be interrupted. Desktop key handling ("handle-*") and our
+/// own are left out.
+async fn app_inhibitors(login: &LoginProxy<'_>) -> Vec<String> {
+    let Ok(list) = login.list_inhibitors().await else { return Vec::new() };
+    let mut out: Vec<String> = list
+        .into_iter()
+        .filter(|(what, who, _, mode, _, _)| {
+            mode == "block"
+                && who != "tailwind-g14d"
+                && what.split(':').any(|w| w == "sleep" || w == "shutdown")
+        })
+        .map(|(_, who, why, ..)| if why.is_empty() { who } else { format!("{who} ({why})") })
+        .collect();
+    out.dedup();
+    out
+}
+
+/// Ask each logged-in user's Plasma to save its session as the one to restore at the next
+/// login (what a normal logout does), so apps reopen after our shutdown.
+async fn save_desktop_sessions() {
+    let Ok(dirs) = std::fs::read_dir("/run/user") else { return };
+    let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+    for d in dirs.flatten() {
+        let uid = d.file_name().to_string_lossy().to_string();
+        if uid.parse::<u32>().map_or(true, |u| u < 1000) || !d.path().join("bus").exists() {
+            continue;
+        }
+        let Some(user) = passwd.lines().find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() > 2 && f[2] == uid).then(|| f[0].to_string())
+        }) else {
+            continue;
+        };
+        let run = tokio::process::Command::new("runuser")
+            .args(["-u", &user, "--", "env"])
+            .arg(format!("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{uid}/bus"))
+            .arg(format!("XDG_RUNTIME_DIR=/run/user/{uid}"))
+            .args(["busctl", "--user", "--timeout=20", "call", "org.kde.ksmserver", "/KSMServer"])
+            .args(["org.kde.KSMServerInterface", "saveCurrentSessionAs", "s", "saved at previous logout"])
+            .output();
+        match tokio::time::timeout(std::time::Duration::from_secs(25), run).await {
+            Ok(Ok(o)) if o.status.success() => eprintln!("tailwind-g14d: saved {user}'s desktop session"),
+            Ok(Ok(o)) => eprintln!("tailwind-g14d: saving {user}'s session: {}", String::from_utf8_lossy(&o.stderr).trim()),
+            Ok(Err(e)) => eprintln!("tailwind-g14d: saving {user}'s session: {e}"),
+            Err(_) => eprintln!("tailwind-g14d: saving {user}'s session: no answer in 25 s"),
+        }
+    }
 }

@@ -19,6 +19,26 @@ Kirigami.ScrollablePage {
     readonly property bool dirty: isDirty(draft)
     property string fan: "cpu"
 
+    // Limits under the firmware minimum (set in the CPU through RyzenAdj) are an explicit
+    // choice: by default the sliders stop at the firmware's minimum, so sliding all the
+    // way left (or Peak pushing the others down) can't quietly save 5 W limits.
+    readonly property var wattKeys: ["pl1", "pl2", "pl3"]
+    function belowMin(d, k) {
+        const r = Backend.limitRanges[k] || {}
+        return d[k] !== null && d[k] !== undefined && r.min > 0 && d[k] < r.min
+    }
+    readonly property bool draftBelow: wattKeys.some(k => belowMin(draft, k))
+    property bool allowLowChoice: false
+    readonly property bool allowLow: Backend.lowPowerLimits && (allowLowChoice || draftBelow)
+    function setAllowLow(on) {
+        allowLowChoice = on
+        if (on) return
+        let d = clone(draft)
+        for (const k of wattKeys)
+            if (belowMin(d, k)) d[k] = Backend.limitRanges[k].min
+        draft = d
+    }
+
     function isDirty(d) { return JSON.stringify(normalize(d)) !== JSON.stringify(normalize(Backend.custom)) }
     onDraftChanged: if (store) store.perfDraft = isDirty(draft) ? draft : null
 
@@ -85,7 +105,7 @@ Kirigami.ScrollablePage {
         property string unit: "W"
         readonly property var range: Backend.limitRanges[key] || ({ min: 0, max: 0, default: 0, current: 0 })
         // watts limits can go under the firmware minimum through the SMU (tailwind-g14d floor: 5 W)
-        readonly property int low: (unit === "W" && Backend.lowPowerLimits) ? 5 : range.min
+        readonly property int low: (unit === "W" && page.allowLow) ? 5 : range.min
         readonly property bool belowFirmware: !isDefault && page.draft[key] < range.min
         readonly property bool isDefault: page.draft[key] === null || page.draft[key] === undefined
         readonly property bool overMax: !isDefault && page.draft[key] > range.max
@@ -186,6 +206,18 @@ Kirigami.ScrollablePage {
                 opacity: 0.7
                 text: "Sustained ≤ Boost ≤ Peak: moving one past another moves that one along."
             }
+            QQC2.Switch {
+                visible: Backend.lowPowerLimits
+                text: "Allow limits below the firmware minimum"
+                checked: page.allowLow
+                onToggled: page.setAllowLow(checked)
+            }
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: page.draftBelow
+                type: Kirigami.MessageType.Warning
+                text: "Limits this low hold the whole processor back: everything feels slow and games stutter. Meant for squeezing out battery life while reading or writing. Turn the switch off to go back to the firmware's minimum."
+            }
             LimitRow { key: "nv_temp_target"; label: "NVIDIA temp target"; hint: "the GPU slows down above this"; unit: "°C" }
             QQC2.Label {
                 Layout.fillWidth: true
@@ -212,7 +244,8 @@ Kirigami.ScrollablePage {
                 Item { Layout.fillWidth: true }
                 QQC2.Label {
                     readonly property int rpm: Backend.fans.length > (page.fan === "cpu" ? 0 : 1) ? Backend.fans[page.fan === "cpu" ? 0 : 1] : 0
-                    text: rpm > 0 ? rpm + " RPM now" : "Stopped"
+                    // 0 can also mean the fan's speed isn't reported (seen on the GPU fan)
+                    text: rpm + " RPM now"
                     opacity: 0.7
                 }
             }
@@ -252,7 +285,7 @@ Kirigami.ScrollablePage {
                 opacity: 0.7
                 text: (page.fan === "cpu" ? "CPU fan: " : "GPU fan: ")
                     + (page.draft["fan_" + page.fan] ? "your curve. " : "built-in curve of the current profile. ")
-                    + "Each fan has its own curve. Drag the points. For safety the fan always runs at least 45 % from 85 °C and 60 % at the last point."
+                    + "Each fan has its own curve. Drag the points. For safety the fan always runs at least 20 % from 85 °C and 30 % at the last point."
             }
         }
 

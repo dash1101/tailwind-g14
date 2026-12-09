@@ -75,6 +75,22 @@ impl Ctx<'_> {
             .ok()
     }
 
+    /// Persistent, critical notification with a "Don't shut down" button (hibernation is
+    /// locked in Game mode, so a nearly empty battery means a clean shutdown).
+    async fn shutdown_warning(&self, seconds: u32, reason: &str) -> Option<u32> {
+        let body = format!(
+            "Shutting down in {seconds} seconds so the battery doesn't run flat. Save your work. \
+             Plug in the charger or press \"Don't shut down\" to stop it."
+        );
+        let mut hints = HashMap::new();
+        hints.insert("urgency", zbus::zvariant::Value::U8(2));
+        self.notes
+            .notify("Tailwind G14", 0, "battery-caution", &format!("{reason}: shutting down soon"), &body, &["cancel", "Don't shut down"], hints, 0)
+            .await
+            .map_err(|e| eprintln!("tailwind-g14-tray: notification: {e}"))
+            .ok()
+    }
+
     async fn daemon(&self) -> Option<Status> {
         let json = self.ctl.get_status().await.ok()?;
         Status::from_json(&json).map_err(|e| eprintln!("tailwind-g14-tray: bad status from tailwind-g14d: {e}")).ok()
@@ -309,6 +325,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     config::notify_plugin(&ctx.sess).await;
     let mut daemon_changed = ctx.ctl.receive_changed().await?;
     let mut hibernate_warning = ctx.ctl.receive_hibernate_warning().await?;
+    let mut shutdown_warning = ctx.ctl.receive_shutdown_warning().await?;
     let mut note_actions = ctx.notes.receive_action_invoked().await?;
     let mut warning_id: Option<u32> = None;
     // Preload the app hidden a little after login, so the ROG key and the tray only have to
@@ -403,12 +420,17 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     warning_id = ctx.hibernate_warning(*a.seconds(), a.reason(), a.closing()).await;
                 }
             }
+            Some(w) = shutdown_warning.next() => {
+                if let Ok(a) = w.args() {
+                    warning_id = ctx.shutdown_warning(*a.seconds(), a.reason()).await;
+                }
+            }
             Some(a) = note_actions.next() => {
                 if let Ok(a) = a.args() {
                     if Some(*a.id()) == warning_id && a.action_key() == "cancel" {
                         warning_id = None;
                         match ctx.ctl.cancel_hibernate().await {
-                            Ok(()) => ctx.notify("Hibernation cancelled", "It won't ask again until the battery has been charged.", "battery-caution").await,
+                            Ok(()) => ctx.notify("Cancelled", "It won't ask again until the battery has been charged.", "battery-caution").await,
                             Err(e) => ctx.notify("Tailwind G14", &format!("Couldn't cancel: {e}"), "dialog-error").await,
                         }
                     }

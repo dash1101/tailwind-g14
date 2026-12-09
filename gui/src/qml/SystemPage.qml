@@ -123,9 +123,14 @@ Kirigami.ScrollablePage {
 
         Section {
             title: "Sleep"
-            subtitle: "Asleep the laptop still uses about 1 W (a third of the battery per day). Hibernating saves everything to disk and uses nothing; waking takes a few seconds longer."
-            QQC2.Label { text: "Hibernate after sleeping for:"; opacity: 0.7 }
+            subtitle: Backend.hibernateLocked
+                ? "Asleep the laptop still uses about 1 W (a third of the battery per day). Game mode can't hibernate, so instead it can shut down cleanly after a while on battery."
+                : "Asleep the laptop still uses about 1 W (a third of the battery per day). Hibernating saves everything to disk and uses nothing; waking takes a few seconds longer."
+
+            // Hibernation mode (or Secure Boot off)
+            QQC2.Label { visible: !Backend.hibernateLocked; text: "Hibernate after sleeping for:"; opacity: 0.7 }
             Segmented {
+                visible: !Backend.hibernateLocked
                 maxColumns: 5
                 current: Backend.hibernateAfter
                 options: [
@@ -139,6 +144,7 @@ Kirigami.ScrollablePage {
             }
             QQC2.Switch {
                 text: "Also when plugged in"
+                visible: !Backend.hibernateLocked
                 enabled: Backend.hibernateAfter > 0
                 checked: Backend.hibernateOnAc
                 onToggled: Backend.setHibernate(Backend.hibernateAfter, checked)
@@ -148,7 +154,7 @@ Kirigami.ScrollablePage {
                 wrapMode: Text.Wrap
                 font: Kirigami.Theme.smallFont
                 opacity: 0.7
-                visible: Backend.hibernateAfter > 0
+                visible: !Backend.hibernateLocked && Backend.hibernateAfter > 0
                 text: "Also hibernates when the battery is almost empty (6 %)."
                     + (Backend.hibernateBlockers.length
                         ? " Before hibernating, " + Backend.hibernateBlockers.join(", ") + " will be closed: it keeps secrets in memory that must not be written to disk."
@@ -156,9 +162,71 @@ Kirigami.ScrollablePage {
             }
             Kirigami.InlineMessage {
                 Layout.fillWidth: true
-                visible: Backend.hibernateAfter > 0 && !Backend.hibernateConfigured
+                visible: !Backend.hibernateLocked && Backend.hibernateAfter > 0 && !Backend.hibernateConfigured
                 type: Kirigami.MessageType.Information
                 text: "Hibernation starts working after the next restart."
+            }
+
+            // Game mode: shut down instead
+            QQC2.Label { visible: Backend.hibernateLocked; text: "Shut down after sleeping on battery for:"; opacity: 0.7 }
+            Segmented {
+                visible: Backend.hibernateLocked
+                maxColumns: 5
+                current: Backend.shutdownAfter
+                options: [
+                    { value: 0, label: "Never" },
+                    { value: 60, label: "1 hour" },
+                    { value: 120, label: "2 hours" },
+                    { value: 240, label: "4 hours" },
+                    { value: 480, label: "8 hours" }
+                ]
+                onPicked: value => Backend.setShutdownAfter(value)
+            }
+            QQC2.Label {
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                font: Kirigami.Theme.smallFont
+                opacity: 0.7
+                visible: Backend.hibernateLocked
+                text: "It stays asleep while updates are installing, a virtual machine is running or an app asked not to be interrupted (a download or a call), and checks again later. "
+                    + "Plasma reopens your apps at the next login and browsers restore their tabs, but unsaved work is lost. "
+                    + "When the battery is almost empty (6 %) it warns you, then shuts down a minute later."
+            }
+        }
+
+        Section {
+            visible: Backend.bootMode !== ""
+            title: "Game mode and Hibernation mode"
+            subtitle: "Game mode is full Secure Boot, for games whose anti-cheat requires it; Linux then refuses to hibernate. "
+                + "Hibernation mode keeps Secure Boot on in the BIOS but stops the boot loader from checking signatures: hibernation works, and those games refuse to start. "
+                + "Switching takes a restart and a quick confirmation on a blue screen."
+            Segmented {
+                visible: Backend.bootMode !== "off"
+                enabled: !Backend.bootModeBusy
+                maxColumns: 2
+                current: Backend.bootModePending !== "" ? Backend.bootModePending : Backend.bootMode
+                options: [
+                    { value: "game", label: "Game mode" },
+                    { value: "hibernation", label: "Hibernation mode" }
+                ]
+                onPicked: value => Backend.setBootMode(value)
+            }
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: Backend.bootMode === "off"
+                type: Kirigami.MessageType.Information
+                text: "Secure Boot is off in the BIOS, so hibernation works and games that require Secure Boot refuse to start. Turn it on in the BIOS to use Game mode."
+            }
+            Kirigami.InlineMessage {
+                Layout.fillWidth: true
+                visible: Backend.bootModePending !== ""
+                type: Kirigami.MessageType.Warning
+                text: (Backend.bootModePending === "game" ? "Game mode" : "Hibernation mode") + " starts after you restart and confirm it:<br>"
+                    + "1. A blue screen appears before Linux starts: press any key within 10 seconds (missed it? restart again).<br>"
+                    + "2. Choose <b>Change Secure Boot state</b>.<br>"
+                    + "3. Each time it asks for a character of the password, type <b>1</b> and press Enter.<br>"
+                    + "4. Choose <b>Yes</b>, then <b>Reboot</b>.<br>"
+                    + "Changed your mind? Pick " + (Backend.bootMode === "game" ? "Game mode" : "Hibernation mode") + " again to cancel."
             }
         }
 

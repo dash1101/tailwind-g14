@@ -91,7 +91,7 @@ Section: admin
 Priority: optional
 Homepage: https://github.com/dash1101/tailwind-g14
 Depends: $(deps "$LIBS" "init-system-helpers (>= 1.54)"), polkitd | policykit-1, upower, power-profiles-daemon, dbus, qml6-module-org-kde-kirigami, qml6-module-qtquick-controls, qml6-module-qtquick-layouts, qml6-module-qtquick-shapes, qml6-module-qtquick-dialogs, qml6-module-qtquick-templates, qml6-module-qtquick-window, qml6-module-qtqml-workerscript
-Recommends: pipewire-bin, wireplumber, pulseaudio-utils, kscreen, x11-xserver-utils, v4l-utils, qml6-module-org-kde-desktop
+Recommends: pipewire-bin, wireplumber, mokutil, pulseaudio-utils, kscreen, x11-xserver-utils, v4l-utils, qml6-module-org-kde-desktop
 Suggests: tailwind-g14-kwin, nvidia-driver, wlr-randr
 Description: Control center for the ASUS ROG Zephyrus G14 2023 (GA402X)
  Tailwind G14 replaces Armoury Crate on Linux: NVIDIA GPU modes without

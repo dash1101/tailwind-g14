@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3 (2026-12-08)
+
+- **Game mode and Hibernation mode.** With Secure Boot on, Linux locks itself down, which anti-cheat that requires Secure Boot checks for, and a locked-down kernel refuses to hibernate. The new switch on the System page (or `tailwind-g14 mode game|hibernation`) picks one at the next restart:
+  - Game mode: full Secure Boot; games that require it start, hibernation is unavailable.
+  - Hibernation mode: Secure Boot stays on in the BIOS but the boot loader stops checking signatures (`mokutil --disable-validation`); hibernation works, those games refuse to start.
+  - The restart shows a blue confirmation screen; the app lists the steps (the password is 11111111, so every character it asks for is 1). Picking the current mode again cancels a pending switch. Switching asks for the admin password.
+- **Shutdown instead of hibernation in Game mode.** Asleep on battery for 2 hours (adjustable, or never), the laptop shuts down cleanly instead of hibernating, after saving the Plasma session so apps reopen at the next login. It goes back to sleep and checks again later while updates are installing, a virtual machine is running or an app holds a sleep/shutdown inhibitor (a download, a call). With the battery at 6 %, the tray warns and it shuts down a minute later unless plugged in or cancelled.
+- Status checks no longer fill the kernel log with "Lockdown: hibernation is restricted" every 2 seconds.
+- **Fan curves can go lower:** at least 20 % from 85 °C and 30 % at the last point (was 45 % and 60 %), and curves can start at 20 °C.
+- **Fan curve editor:**
+  - Dragging a point up or down no longer snaps it back halfway: the page took vertical drags over to scroll, which cancelled the drag.
+  - A drag works from the curve as it was when the point was pressed, so dragging a point down and back up restores the neighbours it pushed along. The point keeps its offset from the pointer and moves in whole degrees and percent.
+  - Click a point to select it, then set it exactly with the °C and % fields under the chart or the arrow keys (Shift: 5 at a time). The speeds the hot zone doesn't allow are shaded.
+  - Fan speed shows the reading ("0 RPM now") instead of "Stopped": the GPU fan can report 0 while spinning.
+- **Power limits below the firmware minimum are opt-in:** the sliders stop at the firmware's minimum unless "Allow limits below the firmware minimum" is on. Sliding Peak all the way left used to pull Boost and Sustained down to 5 W with it; very low limits now show a warning.
+- **Custom limits below the firmware minimum with Secure Boot:** lockdown blocks RyzenAdj's direct hardware access ("Operation not permitted"), and the failure ended Custom altogether. Installing the `ryzen_smu` kernel driver through DKMS (signed with the DKMS key, which must be enrolled with `mokutil --import /var/lib/dkms/mok.pub`) lets RyzenAdj set them through the kernel.
+
 ## 0.1.2 (2026-12-06)
 
 - **Sleep-then-hibernate can no longer drain the battery when hibernation fails.** A hibernation that failed (here: not enough memory for the image) used to leave the laptop awake, and the aborted hibernation could make the NVIDIA driver refuse every later sleep. Now:

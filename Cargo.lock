@@ -627,7 +627,7 @@ dependencies = [
 
 [[package]]
 name = "tailwind-g14"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "clap",
  "serde_json",
@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "tailwind-g14-tray"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "futures-util",
  "ksni",
@@ -653,7 +653,7 @@ dependencies = [
 
 [[package]]
 name = "tailwind-g14d"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "futures-util",
  "libc",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "tailwind-hw"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -678,7 +678,7 @@ dependencies = [
 
 [[package]]
 name = "tailwind-ipc"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "serde",
  "serde_json",

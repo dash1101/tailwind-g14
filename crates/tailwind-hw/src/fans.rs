@@ -21,9 +21,9 @@ const NAME: &str = "asus_custom_fan_curve";
 
 /// Lowest PWM allowed at or above [`HOT_C`], and at the last point.
 pub const HOT_C: u8 = 85;
-pub const HOT_MIN_PWM: u8 = 115; // 45 %
-pub const LAST_MIN_PWM: u8 = 153; // 60 %
-pub const TEMP_RANGE: std::ops::RangeInclusive<u8> = 30..=105;
+pub const HOT_MIN_PWM: u8 = 51; // 20 %
+pub const LAST_MIN_PWM: u8 = 77; // 30 %
+pub const TEMP_RANGE: std::ops::RangeInclusive<u8> = 20..=105;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -170,7 +170,7 @@ mod tests {
     #[test]
     fn rejects_unsafe_curves() {
         let mut f = FACTORY;
-        f[7] = (97, 100);
+        f[7] = (97, 60);
         assert!(validate(&c(f)).is_err(), "weak at the top");
         let mut f = FACTORY;
         f[3] = (59, 81);
@@ -178,8 +178,11 @@ mod tests {
         let mut f = FACTORY;
         f[4] = (74, 70);
         assert!(validate(&c(f)).is_err(), "pwm drops");
-        let mut f = FACTORY;
-        f[6] = (88, 110);
+        // Quiet curves down to the floors are allowed: 24 % at 88 °C, 39 % at the top.
+        let quiet = [(40, 0), (50, 10), (60, 20), (70, 30), (80, 40), (88, 60), (95, 80), (100, 100)];
+        validate(&c(quiet)).unwrap();
+        let mut f = quiet;
+        f[5] = (88, 45); // 18 %
         assert!(validate(&c(f)).is_err(), "too slow when hot");
         let mut f = FACTORY;
         f[7] = (110, 255);

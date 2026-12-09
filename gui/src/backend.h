@@ -92,6 +92,14 @@ class Backend : public QObject
     Q_PROPERTY(bool hibernateOnAc MEMBER m_hibernateOnAc NOTIFY changed)
     Q_PROPERTY(bool hibernateConfigured MEMBER m_hibernateConfigured NOTIFY changed)
     Q_PROPERTY(QStringList hibernateBlockers MEMBER m_hibernateBlockers NOTIFY changed)
+    // Game mode (full Secure Boot, hibernation locked) / Hibernation mode
+    Q_PROPERTY(bool hibernateLocked MEMBER m_hibernateLocked NOTIFY changed)
+    Q_PROPERTY(int shutdownAfter MEMBER m_shutdownAfter NOTIFY changed)
+    // "" (no UEFI), "off" (Secure Boot off in the BIOS), "game", "hibernation"
+    Q_PROPERTY(QString bootMode MEMBER m_bootMode NOTIFY changed)
+    // the mode waiting for confirmation at the next restart, or ""
+    Q_PROPERTY(QString bootModePending MEMBER m_bootModePending NOTIFY changed)
+    Q_PROPERTY(bool bootModeBusy MEMBER m_bootModeBusy NOTIFY changed)
     // touchpad gestures (tray + KWin plugin)
     Q_PROPERTY(int gestureStep MEMBER m_gestureStep NOTIFY changed)
     Q_PROPERTY(int gestureSpeed MEMBER m_gestureSpeed NOTIFY changed)
@@ -124,6 +132,8 @@ public:
     Q_INVOKABLE void setKbd(int level);
     Q_INVOKABLE void setAura(const QVariantMap &effect);
     Q_INVOKABLE void setHibernate(int afterMinutes, bool onAc);
+    Q_INVOKABLE void setShutdownAfter(int afterMinutes);
+    Q_INVOKABLE void setBootMode(const QString &mode);
     Q_INVOKABLE void setGestures(int step, bool swipe, bool tap);
     Q_INVOKABLE void setGestureSpeed(int speed);
     Q_INVOKABLE void setFaceOptions(bool enabled, double certainty, bool saveFailed);
@@ -185,6 +195,9 @@ private:
     int m_hibernateAfter = 0;
     bool m_hibernateOnAc = false, m_hibernateConfigured = false;
     QStringList m_hibernateBlockers, m_notices;
+    bool m_hibernateLocked = false, m_bootModeBusy = false;
+    int m_shutdownAfter = 0;
+    QString m_bootMode, m_bootModePending;
     QVariantMap m_face;
     bool m_faceBusy = false;
     int m_gestureStep = 5;

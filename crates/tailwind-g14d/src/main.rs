@@ -10,6 +10,7 @@ mod hibernate;
 mod policy;
 mod polkit;
 mod ppd;
+mod secureboot;
 mod smu;
 mod service;
 #[cfg(test)]
@@ -42,6 +43,8 @@ pub trait Login {
     fn suspend(&self, interactive: bool) -> zbus::Result<()>;
     fn hibernate(&self, interactive: bool) -> zbus::Result<()>;
     fn power_off(&self, interactive: bool) -> zbus::Result<()>;
+    /// (what, who, why, mode, uid, pid)
+    fn list_inhibitors(&self) -> zbus::Result<Vec<(String, String, String, String, u32, u32)>>;
     #[zbus(signal)]
     fn prepare_for_sleep(&self, start: bool) -> zbus::Result<()>;
     #[zbus(signal)]

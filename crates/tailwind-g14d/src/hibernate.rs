@@ -21,14 +21,22 @@ use std::{thread::sleep, time::Duration};
 
 const WAKEALARM: &str = "/sys/class/rtc/rtc0/wakealarm";
 const POWER_DISK: &str = "/sys/power/disk";
+const LOCKDOWN: &str = "/sys/kernel/security/lockdown";
 /// Hibernate (while awake, on battery) at or below this charge.
 pub const CRITICAL_PCT: u8 = 6; // before Plasma's 5 % critical action
 /// Warning shown before a low-battery hibernate.
 pub const WARNING_SECS: u32 = 60;
 
+/// The kernel is locked down (Secure Boot with shim checking signatures: Game mode), so
+/// it refuses to hibernate. Checked before touching /sys/power/disk, whose every read
+/// then logs "Lockdown: hibernation is restricted".
+pub fn locked_down(fs: &Sysfs) -> bool {
+    fs.read_opt(LOCKDOWN).ok().flatten().is_some_and(|s| s.contains('[') && !s.contains("[none]"))
+}
+
 /// Kernel hibernation possible right now? (`[disabled]` while secretmem is in use.)
 pub fn available(fs: &Sysfs) -> bool {
-    fs.read_opt(POWER_DISK).ok().flatten().is_some_and(|s| !s.contains("[disabled]"))
+    !locked_down(fs) && fs.read_opt(POWER_DISK).ok().flatten().is_some_and(|s| !s.contains("[disabled]"))
 }
 
 /// The kernel knows where to resume from (resume= on the command line or set later).
@@ -54,6 +62,9 @@ pub fn clear_alarm(fs: &Sysfs) -> Result<(), String> {
 /// Processes holding memfd_secret memory: (pid, name).
 pub fn blockers(fs: &Sysfs) -> Vec<(u32, String)> {
     let mut out = Vec::new();
+    if locked_down(fs) {
+        return out; // nothing to close: hibernation is off for another reason
+    }
     // memfd_secret holders always show as "[disabled]" here; while hibernation is
     // available there's nothing to find, and the scan (every open file of every process)
     // costs ~50 ms.
@@ -73,6 +84,28 @@ pub fn blockers(fs: &Sysfs) -> Vec<(u32, String)> {
             out.push((pid, name));
         }
     }
+    out
+}
+
+/// Programs that mean "don't shut down now" (comm names, 15 characters at most):
+/// package installs, virtual machines, disk copies.
+const BUSY: &[&str] = &[
+    "dpkg", "apt", "apt-get", "aptitude", "unattended-upgr", "fwupdmgr", "fwupdtool",
+    "qemu-system-x86", "VirtualBoxVM", "vmware-vmx", "rsync", "dd", "mkfs", "fsck", "cryptsetup",
+];
+
+/// Running programs from [`BUSY`], by name.
+pub fn busy_programs(fs: &Sysfs) -> Vec<String> {
+    let Ok(pids) = fs.list("/proc") else { return Vec::new() };
+    let mut out: Vec<String> = pids
+        .iter()
+        .filter(|p| p.parse::<u32>().is_ok())
+        .filter_map(|p| fs.read_opt(format!("/proc/{p}/comm")).ok().flatten())
+        .map(|c| c.trim().to_string())
+        .filter(|c| BUSY.contains(&c.as_str()))
+        .collect();
+    out.sort();
+    out.dedup();
     out
 }
 

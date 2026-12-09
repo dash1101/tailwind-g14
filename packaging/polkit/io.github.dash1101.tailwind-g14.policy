@@ -21,4 +21,13 @@
       <allow_active>auth_admin_keep</allow_active>
     </defaults>
   </action>
+  <action id="io.github.dash1101.tailwind-g14.secure-boot">
+    <description>Switch between Game mode and Hibernation mode</description>
+    <message>Authentication is required to switch Secure Boot between Game mode and Hibernation mode</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
 </policyconfig>

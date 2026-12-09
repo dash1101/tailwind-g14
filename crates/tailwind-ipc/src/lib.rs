@@ -15,6 +15,8 @@ pub const POLKIT_ACTION: &str = "io.github.dash1101.tailwind-g14.manage";
 /// Face unlock changes: always needs the password (or face) of an admin, so a program
 /// running in the session can't silently enrol another face for sudo.
 pub const POLKIT_ACTION_FACE: &str = "io.github.dash1101.tailwind-g14.face";
+/// Switching between Game mode and Hibernation mode (always asks for the admin password).
+pub const POLKIT_ACTION_SECURE_BOOT: &str = "io.github.dash1101.tailwind-g14.secure-boot";
 
 /// What the user wants the dGPU to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -101,6 +103,9 @@ pub struct Settings {
     pub hibernate_after_min: u32,
     /// Hibernate after that delay even when plugged in.
     pub hibernate_on_ac: bool,
+    /// While hibernation is locked (Game mode): minutes asleep on battery before shutting
+    /// down cleanly instead (0 = never).
+    pub shutdown_after_min: u32,
 }
 
 /// Platform profile names (sysfs) and the power-profiles-daemon names they map to.
@@ -189,6 +194,7 @@ impl Default for Settings {
             aura: None,
             hibernate_after_min: 60,
             hibernate_on_ac: false,
+            shutdown_after_min: 120,
         }
     }
 }
@@ -221,12 +227,39 @@ pub struct Status {
     /// Programs that would be closed before hibernating (they block it).
     #[serde(default)]
     pub hibernate_blockers: Vec<String>,
+    /// The kernel is locked down (full Secure Boot, Game mode): it refuses to hibernate.
+    #[serde(default)]
+    pub hibernate_locked: bool,
+    /// Secure Boot and the Game/Hibernation mode switch; None without UEFI.
+    #[serde(default)]
+    pub secure_boot: Option<SecureBoot>,
     /// Things the user should know after updates (from tailwind-g14-update-check).
     #[serde(default)]
     pub notices: Vec<String>,
     /// Processor + Radeon + SoC power (RAPL), averaged since the previous status call.
     #[serde(default)]
     pub package_w: Option<f64>,
+}
+
+/// Secure Boot state. With it on in the firmware there are two modes:
+/// - Game mode: the boot loader (shim) checks signatures, so the kernel locks itself down.
+///   Anti-cheat that requires Secure Boot accepts this; the kernel refuses to hibernate.
+/// - Hibernation mode: shim's checks are off (Secure Boot stays on in the firmware), the
+///   kernel isn't locked down and hibernates; such anti-cheat refuses to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SecureBoot {
+    /// On in the firmware (BIOS).
+    pub firmware: bool,
+    /// Shim checks signatures (Game mode) or not (Hibernation mode).
+    pub validation: bool,
+    /// A switch waiting to be confirmed at the next restart: the `validation` it requests.
+    pub pending: Option<bool>,
+}
+
+impl SecureBoot {
+    pub fn mode_name(validation: bool) -> &'static str {
+        if validation { "Game mode" } else { "Hibernation mode" }
+    }
 }
 
 impl Status {
